@@ -73,8 +73,8 @@ private:
             if (threadShouldExit()) return Result::fail ("Cancelled.");
             report ("Installing " + target.plugin + " (" + formatLabel (target.format) + ")", -1.0);
 
-            const auto source = findPlugin (unpacked[asset->name], target.plugin, target.format);
-            if (source == File()) return Result::fail (target.plugin + "." + target.format + " is not in the download.");
+            const auto source = findItem (unpacked[asset->name], itemFileName (target.plugin, target.format, currentOs()));
+            if (source == File()) return Result::fail (itemFileName (target.plugin, target.format, currentOs()) + " is not in the download.");
 
             const auto result = replaceItem (source, target.path);
             if (result.failed()) return result;
@@ -109,7 +109,7 @@ public:
                 parseRelease (localFolder.getChildFile (product.repo + ".json").loadFileAsString(), release, error);
             else
             {
-                const auto result = fetchLatestRelease (product, release);
+                const auto result = fetchLatestRelease (product.repo, release);
                 if (result.failed()) error = result.getErrorMessage();
             }
             MessageManager::callAsync ([f = onResult, i, release, error] { f (i, release, error); });
@@ -118,12 +118,38 @@ public:
     File localFolder;
 };
 
+// Asks GitHub once, at startup, whether there is a newer VialLauncher.
+class SelfUpdateJob : public Thread
+{
+public:
+    explicit SelfUpdateJob (File f) : Thread ("self update"), localFolder (std::move (f)) {}
+    ~SelfUpdateJob() override { stopThread (30000); }
+
+    std::function<void (String)> onNewer;
+
+    void run() override
+    {
+        Release release;
+        String error;
+        if (localFolder != File())
+            parseRelease (localFolder.getChildFile (String (launcherRepo) + ".json").loadFileAsString(), release, error);
+        else if (fetchLatestRelease (launcherRepo, release).failed())
+            return; // offline or nothing published: starting the program should not nag
+
+        if (isNewerVersion (release.version, JUCE_APPLICATION_VERSION_STRING))
+            MessageManager::callAsync ([f = onNewer, version = release.version] { f (version); });
+    }
+
+private:
+    File localFolder;
+};
+
 //==============================================================================
 class MainView : public Component, private ListBoxModel
 {
 public:
     explicit MainView (File releases) : manifest (dataFolder().getChildFile ("installed.json")),
-                                        settings (dataFolder().getChildFile ("folders.json")), checker (releases)
+                                        settings (dataFolder().getChildFile ("folders.json")), checker (releases), selfUpdate (releases)
     {
         list.setModel (this);
         list.setRowHeight (36);
@@ -175,11 +201,17 @@ public:
             if (i == safe->selected) safe->update();
         };
 
+        selfUpdate.onNewer = [safe = SafePointer<MainView> (this)] (String version)
+        {
+            if (safe != nullptr) safe->offerUpdate (version);
+        };
+
         setSize (660, 460);
         list.selectRow (0);
         if (! manifest.isReadable())
             status.setText ("installed.json is damaged. Fix or delete it before installing.", dontSendNotification);
         check();
+        selfUpdate.startThread();
     }
 
     void paint (Graphics& g) override
@@ -214,7 +246,7 @@ public:
         info.setBounds (area.removeFromTop (20));
         auto row = area.removeFromTop (24);
         formatsLabel.setBounds (row.removeFromLeft (70));
-        for (auto* t : formatToggles) t->setBounds (row.removeFromLeft (75));
+        for (auto* t : formatToggles) t->setBounds (row.removeFromLeft (72));
         row = area.removeFromTop (26);
         pluginsLabel.setBounds (row.removeFromLeft (70));
         selectNone.setBounds (row.removeFromRight (90).reduced (0, 2));
@@ -260,7 +292,7 @@ private:
         {
             auto* t = formatToggles.add (new ToggleButton (formatLabel (f)));
             t->setComponentID (f);
-            t->setToggleState (f == "vst3", dontSendNotification);
+            t->setToggleState (f == "vst3", dontSendNotification); // others are opt-in
             t->onClick = [this] { update(); };
             addAndMakeVisible (t);
         }
@@ -296,7 +328,7 @@ private:
                     const auto* item = manifest.find (product().id, plugin, format);
                     // Updates go where the plugin already is.
                     result.push_back ({ plugin, format, item != nullptr ? item->path
-                                        : folderFor (format).getChildFile (plugin + "." + format) });
+                                        : folderFor (format).getChildFile (itemFileName (plugin, format, currentOs())) });
                 }
         return result;
     }
@@ -325,7 +357,7 @@ private:
         StringArray paths;
         for (auto* f : formatToggles)
             if (f->getToggleState())
-                paths.add (folderFor (f->getComponentID()).getFullPathName());
+                paths.addIfNotAlreadyThere (folderFor (f->getComponentID()).getFullPathName());
         folderLabel.setText ("Install to: " + paths.joinIntoString ("; "), dontSendNotification);
         folderLabel.setTooltip (paths.joinIntoString ("\n"));
 
@@ -372,25 +404,51 @@ private:
             });
     }
 
-    void ask (const String& heading, const String& message, const String& yes, std::function<void()> then)
+    void ask (const String& heading, const String& message, const String& yes, std::function<void()> then,
+              const String& no = "Cancel")
     {
         AlertWindow::showAsync (MessageBoxOptions().withTitle (heading).withMessage (message)
-                                    .withButton (yes).withButton ("Cancel").withAssociatedComponent (this),
+                                    .withButton (yes).withButton (no).withAssociatedComponent (this),
                                 [then] (int result) { if (result == 1) then(); });
     }
 
     void confirmInstall()
     {
         const auto targets = checkedTargets();
-        StringArray foreign; // present on disk but not installed by us
+        StringArray foreign;    // present on disk but not installed by us
+        StringArray systemWide; // copies for all users, for example from the old installers
         for (auto& t : targets)
+        {
             if (manifest.find (product().id, t.plugin, t.format) == nullptr && t.path.exists())
                 foreign.add (t.path.getFileName());
 
-        if (foreign.isEmpty()) { install (targets); return; }
-        ask ("Replace existing plugins?",
-             String (foreign.size()) + " plugin(s) already exist and were not installed by VialLauncher, for example "
-                 + foreign[0] + ".", "Replace", [this, targets] { install (targets); });
+            const auto folder = systemPluginFolder (t.format);
+            if (folder != File())
+            {
+                const auto other = folder.getChildFile (t.path.getFileName());
+                if (other != t.path && other.exists())
+                    systemWide.add (other.getFullPathName());
+            }
+        }
+
+        String message;
+        if (! foreign.isEmpty())
+            message << foreign.size() << " item(s) will be replaced that VialLauncher did not install, for example "
+                    << foreign[0] << ".\n\n";
+        if (! systemWide.isEmpty())
+            message << "Other copies exist, perhaps from an old installer, so your DAW may list plugins twice. "
+                       "Remove them first if you do not want that, for example:\n" << systemWide[0];
+
+        if (message.isEmpty()) { install (targets); return; }
+        ask ("Before installing", message.trim(), "Install", [this, targets] { install (targets); });
+    }
+
+    void offerUpdate (const String& version)
+    {
+        const auto text = "VialLauncher " + version + " is available. You have " JUCE_APPLICATION_VERSION_STRING ".";
+        if (job == nullptr) status.setText (text, dontSendNotification);
+        ask ("Update available", text + "\n\nOpen the download page?", "Download",
+             [] { URL (launcherDownloadPage).launchInDefaultBrowser(); }, "Later");
     }
 
     void install (std::vector<Target> targets)
@@ -465,6 +523,7 @@ private:
     std::unique_ptr<FileChooser> chooser;
     std::unique_ptr<InstallJob> job;
     CheckJob checker;
+    SelfUpdateJob selfUpdate;
 };
 
 //==============================================================================
@@ -472,7 +531,7 @@ class Window : public DocumentWindow
 {
 public:
     explicit Window (File releases)
-        : DocumentWindow ("VialLauncher", classic::face, DocumentWindow::minimiseButton | DocumentWindow::closeButton)
+        : DocumentWindow ("VialLauncher " JUCE_APPLICATION_VERSION_STRING, classic::face, DocumentWindow::minimiseButton | DocumentWindow::closeButton)
     {
         setUsingNativeTitleBar (false);
         setTitleBarHeight (22);

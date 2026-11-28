@@ -41,6 +41,22 @@ int main()
     CHECK (findAsset (f, fx, Os::mac, "component") != nullptr);
     CHECK (findAsset (f, fx, Os::mac, "vst3") == nullptr);
 
+    CHECK (synth.formats (Os::windows) == StringArray ({ "vst3", "clap", "standalone" }));
+    CHECK (synth.formats (Os::linux_).contains ("lv2"));
+    CHECK (fx.formats (Os::windows).contains ("lv2") && ! fx.formats (Os::windows).contains ("component"));
+    CHECK (bundle.formats (Os::mac) == StringArray ({ "vst3", "clap", "component", "lv2" }));
+    CHECK (itemFileName ("VialSynth", "standalone", Os::windows) == "VialSynth.exe");
+    CHECK (itemFileName ("VialSynth", "standalone", Os::mac) == "VialSynth.app");
+    CHECK (itemFileName ("VialSynth", "standalone", Os::linux_) == "VialSynth");
+    Release s { "1.3.1", { { "VialSynth-1.3.1-windows-standalone.zip", {}, {}, 0 } } };
+    CHECK (findAsset (s, synth, Os::windows, "standalone") != nullptr);
+
+    CHECK (isNewerVersion ("0.3", "0.2.0"));
+    CHECK (isNewerVersion ("v0.10.0", "0.9.9"));
+    CHECK (! isNewerVersion ("0.2", "0.2.0"));
+    CHECK (! isNewerVersion ("0.1.9", "0.2.0"));
+    CHECK (! isNewerVersion ("", "0.2.0"));
+
     CHECK (isTrustedUrl ("https://github.com/asanielofficial/vialsynth/releases/download/v1.2/a.zip", synth));
     CHECK (! isTrustedUrl ("https://example.com/a.zip", synth));
     CHECK (! isTrustedUrl ("http://github.com/asanielofficial/vialsynth/releases/download/v1/a.zip", synth));
@@ -51,7 +67,7 @@ int main()
     const auto zip = root.getChildFile ("a.zip");
     makeZip (zip, source, "VialFX-Bundle/VST3/Vial Delay.vst3/Contents/lib.so");
     CHECK (extractArchive (zip, root.getChildFile ("x")).wasOk());
-    const auto found = findPlugin (root.getChildFile ("x"), "Vial Delay", "vst3");
+    const auto found = findItem (root.getChildFile ("x"), "Vial Delay.vst3");
     CHECK (found.isDirectory());
 
     const auto target = root.getChildFile ("plugins/Vial Delay.vst3");
@@ -68,7 +84,7 @@ int main()
     CHECK (tar.start (StringArray { "tar", "-czf", tarball.getFullPathName(), "-C", root.getChildFile ("x").getFullPathName(), "VialFX-Bundle" }));
     tar.waitForProcessToFinish (30000);
     CHECK (extractArchive (tarball, root.getChildFile ("t")).wasOk());
-    CHECK (findPlugin (root.getChildFile ("t"), "Vial Delay", "vst3").exists());
+    CHECK (findItem (root.getChildFile ("t"), "Vial Delay.vst3").exists());
 
     // a path that climbs out of the folder is refused
     makeZip (zip, source, "../escape.txt");

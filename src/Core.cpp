@@ -17,10 +17,10 @@ Os currentOs()
 
 StringArray Product::formats (Os os) const
 {
-    StringArray f { "vst3" };
-    if (id != "vialsynth")                       f.add ("clap");
-    if (id == "vialfx" && os == Os::mac)         f.add ("component");
-    if (id == "vialfx" && os == Os::linux_)      f.add ("lv2");
+    StringArray f { "vst3", "clap" };
+    if (os == Os::mac) f.add ("component");
+    if (id != "vialsynth" || os == Os::linux_) f.add ("lv2"); // VialSynth has LV2 on Linux only
+    if (id == "vialsynth") f.add ("standalone");
     return f;
 }
 
@@ -38,7 +38,28 @@ const std::vector<Product>& catalog()
 
 String formatLabel (const String& f)
 {
-    return f == "component" ? "AU" : f.toUpperCase();
+    return f == "component" ? "AU" : f == "standalone" ? "App" : f.toUpperCase();
+}
+
+String itemFileName (const String& plugin, const String& format, Os os)
+{
+    if (format != "standalone") return plugin + "." + format;
+    return os == Os::windows ? plugin + ".exe" : os == Os::mac ? plugin + ".app" : plugin;
+}
+
+const char* const launcherRepo = "viallauncher";
+const char* const launcherDownloadPage = "https://github.com/asanielofficial/viallauncher/releases/latest";
+
+bool isNewerVersion (const String& candidate, const String& current)
+{
+    const auto a = StringArray::fromTokens (candidate.trimCharactersAtStart ("vV"), ".", "");
+    const auto b = StringArray::fromTokens (current.trimCharactersAtStart ("vV"), ".", "");
+    for (int i = 0; i < jmax (a.size(), b.size()); ++i)
+    {
+        const int x = a[i].getIntValue(), y = b[i].getIntValue(); // a missing part counts as 0
+        if (x != y) return x > y;
+    }
+    return false;
 }
 
 bool parseRelease (const String& json, Release& out, String& error)
@@ -90,22 +111,55 @@ bool isTrustedUrl (const String& url, const Product& product)
         && ! url.contains ("..");
 }
 
+static String pluginSubfolder (const String& format)
+{
+    return format == "component" ? "Components" : format.toUpperCase();
+}
+
+static File windowsFolder (const char* variable, const File& fallback)
+{
+    return File (SystemStats::getEnvironmentVariable (variable, fallback.getFullPathName()));
+}
+
 File defaultPluginFolder (const String& format)
 {
     const auto home = File::getSpecialLocation (File::userHomeDirectory);
-    const String sub = format == "vst3" ? "VST3" : format == "clap" ? "CLAP" : format == "component" ? "Components" : "LV2";
+    const bool app = format == "standalone";
 
     switch (currentOs())
     {
-        case Os::windows: // per-user plugin folder: no administrator rights needed
-            return File (SystemStats::getEnvironmentVariable ("LOCALAPPDATA", home.getChildFile ("AppData/Local").getFullPathName()))
-                       .getChildFile ("Programs/Common").getChildFile (sub);
+        case Os::windows: // per-user folders: no administrator rights needed
+        {
+            if (format == "lv2") // LV2's per-user folder is in the roaming profile
+                return windowsFolder ("APPDATA", home.getChildFile ("AppData/Roaming")).getChildFile ("LV2");
+            const auto programs = windowsFolder ("LOCALAPPDATA", home.getChildFile ("AppData/Local")).getChildFile ("Programs");
+            return app ? programs.getChildFile ("VialSynth")
+                       : programs.getChildFile ("Common").getChildFile (pluginSubfolder (format));
+        }
         case Os::mac:
-            return home.getChildFile ("Library/Audio/Plug-Ins").getChildFile (sub);
+            return app ? home.getChildFile ("Applications")
+                       : home.getChildFile ("Library/Audio/Plug-Ins").getChildFile (pluginSubfolder (format));
         case Os::linux_:
             break;
     }
-    return home.getChildFile ("." + format);
+    return home.getChildFile (app ? String (".local/bin") : "." + format);
+}
+
+File systemPluginFolder (const String& format)
+{
+    if (format == "standalone") return {};
+
+    switch (currentOs())
+    {
+        case Os::windows:
+            return windowsFolder ("CommonProgramFiles", File ("/Program Files/Common Files"))
+                       .getChildFile (pluginSubfolder (format));
+        case Os::mac:
+            return File ("/Library/Audio/Plug-Ins").getChildFile (pluginSubfolder (format));
+        case Os::linux_:
+            break;
+    }
+    return File ("/usr/lib").getChildFile (format);
 }
 
 //==============================================================================
@@ -196,16 +250,15 @@ Result extractArchive (const File& archive, const File& destination)
     return Result::ok();
 }
 
-File findPlugin (const File& root, const String& plugin, const String& format)
+File findItem (const File& root, const String& fileName)
 {
-    const auto wanted = plugin + "." + format;
     for (auto& child : root.findChildFiles (File::findFilesAndDirectories, false))
     {
         if (child.getFileName() == "__MACOSX") continue; // macOS zip metadata
-        if (child.getFileName().equalsIgnoreCase (wanted)) return child;
+        if (child.getFileName().equalsIgnoreCase (fileName)) return child;
         if (child.isDirectory())
         {
-            const auto found = findPlugin (child, plugin, format);
+            const auto found = findItem (child, fileName);
             if (found.exists()) return found;
         }
     }
@@ -238,6 +291,8 @@ Result replaceItem (const File& source, const File& target)
    #if ! JUCE_WINDOWS
     for (auto& binary : staged.getChildFile ("Contents/MacOS").findChildFiles (File::findFiles, false))
         binary.setExecutePermission (true);
+    if (staged.existsAsFile() && target.getFileExtension().isEmpty()) // the Linux standalone app
+        staged.setExecutePermission (true);
    #endif
 
     const bool hadOld = target.exists();
@@ -262,7 +317,7 @@ Result uninstall (Manifest& manifest, const String& product, const String& plugi
     if (item == nullptr) return Result::ok();
 
     const auto path = item->path;
-    if (! path.getFileName().equalsIgnoreCase (plugin + "." + format))
+    if (! path.getFileName().equalsIgnoreCase (itemFileName (plugin, format, currentOs())))
         return Result::fail ("Refusing to delete an unexpected path: " + path.getFullPathName());
     if (path.exists() && ! path.deleteRecursively())
         return Result::fail ("Cannot remove " + path.getFileName() + ". Close your DAW and try again.");
@@ -280,12 +335,13 @@ static std::unique_ptr<InputStream> open (const String& url, int& status)
                                             .withStatusCode (&status));
 }
 
-Result fetchLatestRelease (const Product& product, Release& out)
+Result fetchLatestRelease (const String& repo, Release& out)
 {
     int status = 0;
-    auto stream = open ("https://api.github.com/repos/asanielofficial/" + product.repo + "/releases/latest", status);
+    auto stream = open ("https://api.github.com/repos/asanielofficial/" + repo + "/releases/latest", status);
     if (stream == nullptr) return Result::fail ("Cannot reach GitHub.");
     if (status == 403 || status == 429) return Result::fail ("GitHub refused the request (possibly the hourly limit).");
+    if (status == 404) return Result::fail ("No release found.");
     if (status != 200) return Result::fail ("GitHub returned error " + String (status) + ".");
 
     String error;

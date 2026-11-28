@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
-project(VialLauncher VERSION 0.1.0 LANGUAGES C CXX)
+project(VialLauncher VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>") # no VC++ redistributable needed
 
 # JUCE 7 (GPLv3). Use -DJUCE_DIR=<checkout> to build from a local copy.
 set(JUCE_DIR "" CACHE PATH "Local JUCE checkout")
