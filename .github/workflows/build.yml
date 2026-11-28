@@ -22,23 +22,56 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
-      - name: Package (Linux)
+      - name: Read the version
+        shell: bash
+        run: echo "VERSION=$(sed -n 's/^project(VialLauncher VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> "$GITHUB_ENV"
+
+      - name: Package and test installers (Linux)
         if: runner.os == 'Linux'
-        run: tar czf VialLauncher-linux.tar.gz -C build/VialLauncher_artefacts/Release VialLauncher
-      - name: Package (Windows)
+        run: |
+          app=build/VialLauncher_artefacts/Release/VialLauncher
+          tar czf VialLauncher-linux.tar.gz -C build/VialLauncher_artefacts/Release VialLauncher
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          installer/linux/build_packages.sh "$app" "$VERSION" "$PWD/appimagetool"
+          sudo apt-get install -y ./VialLauncher-linux-amd64.deb
+          test -x /usr/bin/viallauncher
+          ./VialLauncher-linux-x86_64.AppImage --appimage-extract >/dev/null
+          test -x squashfs-root/usr/bin/viallauncher
+
+      - name: Package and test installer (Windows)
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path build/VialLauncher_artefacts/Release/VialLauncher.exe -DestinationPath VialLauncher-windows.zip
-      - name: Package (macOS)
+        shell: pwsh
+        run: |
+          $exe = "$PWD\build\VialLauncher_artefacts\Release\VialLauncher.exe"
+          Compress-Archive -Path $exe -DestinationPath VialLauncher-windows.zip
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$env:VERSION" "/DSourceExe=$exe" "/O$PWD" installer\windows\VialLauncher.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Start-Process .\VialLauncher-windows-setup.exe -ArgumentList '/VERYSILENT','/CURRENTUSER','/SUPPRESSMSGBOXES' -Wait
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\VialLauncher\VialLauncher.exe")) { Write-Host "::error::installer did not install"; exit 1 }
+
+      - name: Package and test installer (macOS)
         if: runner.os == 'macOS'
         run: |
-          codesign --force --deep -s - build/VialLauncher_artefacts/Release/VialLauncher.app
-          ditto -c -k --keepParent build/VialLauncher_artefacts/Release/VialLauncher.app VialLauncher-macos.zip
+          app=build/VialLauncher_artefacts/Release/VialLauncher.app
+          codesign --force --deep -s - "$app"
+          ditto -c -k --keepParent "$app" VialLauncher-macos.zip
+          installer/macos/build_pkg.sh "$app" "$VERSION"
+          sudo installer -pkg VialLauncher-macos.pkg -target /
+          test -x /Applications/VialLauncher.app/Contents/MacOS/VialLauncher
+
       - uses: actions/upload-artifact@v4
         with:
           name: VialLauncher-${{ runner.os }}
           path: |
             VialLauncher-*.zip
             VialLauncher-*.tar.gz
+            VialLauncher-*-setup.exe
+            VialLauncher-*.pkg
+            VialLauncher-*.deb
+            VialLauncher-*.AppImage
           if-no-files-found: error
 
   release:

@@ -13,16 +13,24 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 ## Download
 
-Get the file for your system from the [latest release](https://github.com/asanielofficial/viallauncher/releases/latest).
+Get the file for your system from the [latest release](https://github.com/asanielofficial/VialLauncher/releases/latest).
 
-| System | File | To run |
+| System | Installer | Portable |
 |---|---|---|
-| Windows | `VialLauncher-windows.zip` | Unzip and run `VialLauncher.exe` |
-| macOS (Apple Silicon and Intel) | `VialLauncher-macos.zip` | Unzip and open `VialLauncher.app` |
-| Linux | `VialLauncher-linux.tar.gz` | Unpack and run `./VialLauncher` (needs libcurl and FreeType) |
+| Windows | `VialLauncher-windows-setup.exe` | `VialLauncher-windows.zip` |
+| macOS (Apple Silicon and Intel) | `VialLauncher-macos.pkg` | `VialLauncher-macos.zip` |
+| Linux (x86_64) | `VialLauncher-linux-amd64.deb`, `VialLauncher-linux-x86_64.AppImage` | `VialLauncher-linux.tar.gz` |
+
+- **Windows:** run the setup and choose whether to install for yourself or for all users (all users needs
+  administrator rights).
+- **macOS:** open the `.pkg`. It installs to Applications.
+- **Debian, Ubuntu, Mint:** `sudo apt install ./VialLauncher-linux-amd64.deb`
+- **AppImage:** `chmod +x VialLauncher-linux-x86_64.AppImage` and run it. It uses your system's libcurl and FreeType.
+
+Removing VialLauncher does not remove the plugins it installed; use **Uninstall** inside it first if you want that.
 
 The builds are not signed with a developer certificate. On Windows choose *More info > Run anyway*. On macOS
-right-click the app and choose *Open*, or allow it in System Settings > Privacy & Security.
+right-click the file and choose *Open*, or allow it in System Settings > Privacy & Security.
 
 ## Using it
 

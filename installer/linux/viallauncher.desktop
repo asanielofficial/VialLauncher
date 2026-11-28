@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VialLauncher
+Comment=Install and update VialSynth and VialFX
+Exec=viallauncher
+Icon=viallauncher
+Terminal=false
+Categories=AudioVideo;Audio;
