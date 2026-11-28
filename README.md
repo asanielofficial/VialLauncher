@@ -1,18 +1,119 @@
-# Retrodesk
+# VialLauncher
 
-Android home-screen launcher in the style of Windows Classic, with Luna and Aero themes.
-Kotlin + Jetpack Compose, minSdk 26, targetSdk 35.
+Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
+[VialFX](https://github.com/asanielofficial/vialfx) and
+[VialFX-Bundle](https://github.com/asanielofficial/vialfx-bundle) from one window. For Windows, macOS and Linux.
 
-## Build and install
-1. Open this folder in Android Studio (Ladybug or newer). It downloads Gradle 8.11.1 and the dependencies.
-2. Plug in the phone with USB debugging on, then Run.
-3. Press Home, choose **Retrodesk**, then **Always**.
-4. Control Panel → Behavior → **Allow notification access** to fill the tray.
+![VialLauncher showing the VialFX-Bundle plugin list](docs/screenshot.png)
 
-To build from a terminal instead, run `gradle wrapper` once to create `gradlew`, then `./gradlew installDebug`.
+*Screenshot from the Linux build with sample version numbers.*
 
-## Not done yet
-- Work-profile apps are not listed.
-- Stand By is an overlay. Turning the screen off needs device-admin rights.
-- Windows have no resize handles. Double-tap the title bar to maximize.
-- Aero glass is translucent but not blurred.
+> **Status:** version 1.0. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
+
+## Download
+
+Get the file for your system from the [latest release](https://github.com/asanielofficial/VialLauncher/releases/latest).
+
+| System | Installer | Portable |
+|---|---|---|
+| Windows | `VialLauncher-windows-setup.exe` | `VialLauncher-windows.zip` |
+| macOS (Apple Silicon and Intel) | `VialLauncher-macos.pkg` | `VialLauncher-macos.zip` |
+| Linux (x86_64) | `VialLauncher-linux-amd64.deb`, `VialLauncher-linux-x86_64.AppImage` | `VialLauncher-linux.tar.gz` |
+
+- **Windows:** run the setup and choose whether to install for yourself or for all users (all users needs
+  administrator rights).
+- **macOS:** open the `.pkg`. It installs to Applications.
+- **Debian, Ubuntu, Mint:** `sudo apt install ./VialLauncher-linux-amd64.deb`
+- **AppImage:** `chmod +x VialLauncher-linux-x86_64.AppImage` and run it. It uses your system's libcurl and FreeType.
+
+Removing VialLauncher does not remove the plugins it installed; use **Uninstall** inside it first if you want that.
+
+The builds are not signed with a developer certificate. On Windows choose *More info > Run anyway*. On macOS
+right-click the file and choose *Open*, or allow it in System Settings > Privacy & Security.
+
+## Using it
+
+1. Pick a product on the left.
+2. Tick the formats you want. Only VST3 is ticked to begin with.
+3. For VialFX-Bundle, tick the plugins you want.
+4. Press **Install** (it reads **Update** if something ticked is already installed).
+5. Rescan plugins in your DAW.
+
+**Uninstall** removes the ticked items that VialLauncher installed. Presets and skins are kept.
+**Refresh** asks GitHub for the latest versions again.
+
+## Formats
+
+| Product | VST3 | CLAP | AU | LV2 | Standalone app |
+|---|---|---|---|---|---|
+| VialSynth | all | all | macOS | Linux | all |
+| VialFX | all | all | macOS | all | |
+| VialFX-Bundle | all | all | macOS | all | |
+
+"all" means Windows, macOS and Linux. A format can be installed only if the product's latest release includes it.
+
+## Where files go
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| VST3 | `%LOCALAPPDATA%\Programs\Common\VST3` | `~/Library/Audio/Plug-Ins/VST3` | `~/.vst3` |
+| CLAP | `%LOCALAPPDATA%\Programs\Common\CLAP` | `~/Library/Audio/Plug-Ins/CLAP` | `~/.clap` |
+| AU | | `~/Library/Audio/Plug-Ins/Components` | |
+| LV2 | `%APPDATA%\LV2` | `~/Library/Audio/Plug-Ins/LV2` | `~/.lv2` |
+| Standalone app | `%LOCALAPPDATA%\Programs\VialSynth` | `~/Applications` | `~/.local/bin` |
+
+These are per-user folders, so no administrator rights are needed. If your DAW does not find the plugins, add the
+folder to its plugin search paths. **Change...** picks another folder for the first ticked format; an item that is
+already installed is updated where it is. The standalone app gets no shortcut.
+
+If you used the old installers, their copies are still in the system folders and your DAW may list plugins twice.
+VialLauncher warns you before installing, but does not remove them.
+
+## Updating VialLauncher
+
+At startup it compares its version with the latest release here. If there is a newer one, it offers to open the
+download page. It does not replace itself: download the new file and swap it in.
+
+## Safety and privacy
+
+- It contacts GitHub only: to read the latest releases and to download the files you ask for.
+- Downloads must come from the matching `asanielofficial` repository. Size is checked, and SHA-256 when GitHub supplies it.
+- A failed update keeps the previous version.
+- Uninstall deletes only what is recorded in `installed.json`, kept with the folder settings in
+  `%APPDATA%\VialLauncher`, `~/Library/Application Support/VialLauncher` or `~/.config/VialLauncher`.
+
+## Troubleshooting
+
+| Message | What to do |
+|---|---|
+| *GitHub refused the request* | GitHub limits anonymous requests. Wait an hour and press **Refresh**. |
+| *Cannot replace ... Close your DAW* | The plugin is in use. Close the DAW or app and try again. |
+| *... is not in the download* | The latest release does not include that format. Untick it. |
+| *installed.json is damaged* | Fix or delete the file. Deleting it makes VialLauncher forget what it installed. |
+
+## Building
+
+You need CMake 3.22 or newer and a C++17 compiler.
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release
+```
+
+CMake downloads JUCE 7.0.12, or pass `-DJUCE_DIR=<checkout>`. The app is built in `build/VialLauncher_artefacts/`.
+Linux also needs the X11, FreeType, ALSA and curl development packages
+(see [the workflow](.github/workflows/build.yml)).
+
+For offline testing, `VialLauncher --releases <folder>` reads `<repo>.json` files instead of asking GitHub.
+
+## Releasing
+
+1. Set the version in `CMakeLists.txt`.
+2. Write `.github/release-notes/<version>.md`.
+3. Push the matching tag, for example `v1.0`. The workflow builds all three systems and publishes the release.
+
+## License
+
+GPLv3, see [LICENSE](LICENSE). Built with [JUCE](https://github.com/juce-framework/JUCE) 7.
