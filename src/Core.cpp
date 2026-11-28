@@ -121,14 +121,14 @@ static File windowsFolder (const char* variable, const File& fallback)
     return File (SystemStats::getEnvironmentVariable (variable, fallback.getFullPathName()));
 }
 
-File defaultPluginFolder (const String& format)
+File userPluginFolder (const String& format)
 {
     const auto home = File::getSpecialLocation (File::userHomeDirectory);
     const bool app = format == "standalone";
 
     switch (currentOs())
     {
-        case Os::windows: // per-user folders: no administrator rights needed
+        case Os::windows:
         {
             if (format == "lv2") // LV2's per-user folder is in the roaming profile
                 return windowsFolder ("APPDATA", home.getChildFile ("AppData/Roaming")).getChildFile ("LV2");
@@ -147,19 +147,21 @@ File defaultPluginFolder (const String& format)
 
 File systemPluginFolder (const String& format)
 {
-    if (format == "standalone") return {};
+    const bool app = format == "standalone";
 
     switch (currentOs())
     {
         case Os::windows:
-            return windowsFolder ("CommonProgramFiles", File ("/Program Files/Common Files"))
+            if (app)
+                return windowsFolder ("ProgramFiles", File ("C:\\Program Files")).getChildFile ("VialSynth");
+            return windowsFolder ("CommonProgramFiles", File ("C:\\Program Files\\Common Files"))
                        .getChildFile (pluginSubfolder (format));
         case Os::mac:
-            return File ("/Library/Audio/Plug-Ins").getChildFile (pluginSubfolder (format));
+            return app ? File ("/Applications") : File ("/Library/Audio/Plug-Ins").getChildFile (pluginSubfolder (format));
         case Os::linux_:
             break;
     }
-    return File ("/usr/lib").getChildFile (format);
+    return app ? File ("/usr/local/bin") : File ("/usr/lib").getChildFile (format);
 }
 
 //==============================================================================
@@ -311,18 +313,83 @@ Result replaceItem (const File& source, const File& target)
     return Result::ok();
 }
 
-Result uninstall (Manifest& manifest, const String& product, const String& plugin, const String& format)
+static bool isPluginFileName (const String& fileName)
 {
-    const auto* item = manifest.find (product, plugin, format);
-    if (item == nullptr) return Result::ok();
+    for (auto& product : catalog())
+        for (auto& format : product.formats (currentOs()))
+            for (auto& plugin : product.plugins)
+                if (fileName.equalsIgnoreCase (itemFileName (plugin, format, currentOs())))
+                    return true;
+    return false;
+}
 
-    const auto path = item->path;
-    if (! path.getFileName().equalsIgnoreCase (itemFileName (plugin, format, currentOs())))
-        return Result::fail ("Refusing to delete an unexpected path: " + path.getFullPathName());
-    if (path.exists() && ! path.deleteRecursively())
-        return Result::fail ("Cannot remove " + path.getFileName() + ". Close your DAW and try again.");
+Result applyOp (const FileOp& op)
+{
+    const auto name = op.target.getFileName();
+    if (! isPluginFileName (name) || (op.source != File() && ! op.source.getFileName().equalsIgnoreCase (name)))
+        return Result::fail ("Refusing to touch an unexpected path: " + op.target.getFullPathName());
 
-    return manifest.remove (product, plugin, format) ? Result::ok() : Result::fail ("Cannot save the install record.");
+    if (op.source != File())
+        return replaceItem (op.source, op.target);
+
+    if (! op.target.exists() || (op.keep.exists() && op.keep.getFileIdentifier() == op.target.getFileIdentifier()))
+        return Result::ok();
+    return op.target.deleteRecursively() ? Result::ok()
+                                         : Result::fail ("Cannot remove " + op.target.getFullPathName() + ". Close your DAW and try again.");
+}
+
+bool canWriteIn (const File& folder)
+{
+    auto existing = folder;
+    while (! existing.exists() && existing != existing.getParentDirectory())
+        existing = existing.getParentDirectory();
+
+    // Permission flags are unreliable on Windows, so try it.
+    const auto probe = existing.getNonexistentChildFile (".viallauncher-probe", ".tmp", false);
+    const bool ok = probe.create().wasOk();
+    probe.deleteFile();
+    return ok;
+}
+
+bool needsAdmin (const FileOp& op)
+{
+    return ! canWriteIn (op.target.getParentDirectory());
+}
+
+bool writePlan (const File& file, const std::vector<FileOp>& ops)
+{
+    Array<var> list;
+    for (auto& op : ops)
+    {
+        auto* o = new DynamicObject();
+        auto path = [] (const File& f) { return f == File() ? String() : f.getFullPathName(); };
+        o->setProperty ("source", path (op.source));
+        o->setProperty ("target", path (op.target));
+        o->setProperty ("keep",   path (op.keep));
+        list.add (var (o));
+    }
+    return file.replaceWithText (JSON::toString (var (list)));
+}
+
+int runPlan (const File& file)
+{
+    var root;
+    if (JSON::parse (file.loadFileAsString(), root).failed() || ! root.isArray()) return 0;
+
+    int done = 0;
+    for (auto& v : *root.getArray())
+    {
+        auto path = [&v] (const char* key)
+        {
+            const auto text = v[key].toString();
+            return File::isAbsolutePath (text) ? File (text) : File();
+        };
+        const FileOp op { path ("source"), path ("target"), path ("keep") };
+        // A source that was given but is not usable must not turn into a removal.
+        if ((v["source"].toString().isNotEmpty() && op.source == File()) || applyOp (op).failed()) break;
+        ++done;
+    }
+    return done;
 }
 
 //==============================================================================

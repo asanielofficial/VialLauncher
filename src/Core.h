@@ -25,9 +25,9 @@ bool parseRelease (const juce::String& json, Release& out, juce::String& error);
 const Asset* findAsset (const Release&, const Product&, Os, const juce::String& format);
 bool isTrustedUrl (const juce::String& url, const Product&);
 
-juce::File defaultPluginFolder (const juce::String& format);
-// Where the old installers put plugins (all users); empty for the standalone app.
+// The shared folder for all users (writing there usually needs administrator rights), and the per-user one.
 juce::File systemPluginFolder (const juce::String& format);
+juce::File userPluginFolder (const juce::String& format);
 
 // The launcher's own releases.
 extern const char* const launcherRepo;
@@ -56,7 +56,20 @@ juce::Result extractArchive (const juce::File& archive, const juce::File& destin
 juce::File findItem (const juce::File& root, const juce::String& fileName);
 // Copies source to target, restoring the previous version if anything fails.
 juce::Result replaceItem (const juce::File& source, const juce::File& target);
-juce::Result uninstall (Manifest&, const juce::String& product, const juce::String& plugin, const juce::String& format);
+
+// One change on disk: copy source over target, or remove target when source is empty.
+// A removal is skipped if target turns out to be the same file as keep (two paths to one folder).
+struct FileOp { juce::File source, target, keep; };
+
+// Only files named after a catalogue plugin are ever written or deleted.
+juce::Result applyOp (const FileOp&);
+bool canWriteIn (const juce::File& folder);
+bool needsAdmin (const FileOp&);
+
+// Hand-over to the copy of the launcher that runs with administrator rights.
+bool writePlan (const juce::File&, const std::vector<FileOp>&);
+int runPlan (const juce::File&);   // applies in order, stops at the first failure, returns how many succeeded
+constexpr int helperExitBase = 1000; // the helper exits with this plus that count
 
 juce::Result fetchLatestRelease (const juce::String& repo, Release& out);
 juce::Result download (const Asset&, const Product&, const juce::File& destination,

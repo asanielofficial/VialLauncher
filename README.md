@@ -8,7 +8,7 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 *Screenshot from the Linux build with sample version numbers.*
 
-> **Status:** version 1.0. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> **Status:** version 1.1. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
 ## Download
@@ -55,20 +55,29 @@ right-click the file and choose *Open*, or allow it in System Settings > Privacy
 
 ## Where files go
 
-| | Windows | macOS | Linux |
-|---|---|---|---|
-| VST3 | `%LOCALAPPDATA%\Programs\Common\VST3` | `~/Library/Audio/Plug-Ins/VST3` | `~/.vst3` |
-| CLAP | `%LOCALAPPDATA%\Programs\Common\CLAP` | `~/Library/Audio/Plug-Ins/CLAP` | `~/.clap` |
-| AU | | `~/Library/Audio/Plug-Ins/Components` | |
-| LV2 | `%APPDATA%\LV2` | `~/Library/Audio/Plug-Ins/LV2` | `~/.lv2` |
-| Standalone app | `%LOCALAPPDATA%\Programs\VialSynth` | `~/Applications` | `~/.local/bin` |
+Each format has its own folder list under the plugin list:
 
-These are per-user folders, so no administrator rights are needed. If your DAW does not find the plugins, add the
-folder to its plugin search paths. **Change...** picks another folder for the first ticked format; an item that is
-already installed is updated where it is. The standalone app gets no shortcut.
+- **Shared** (the default): for all users.
+- **My folder**: only for you, no administrator rights needed.
+- **Browse...**: any other folder.
 
-If you used the old installers, their copies are still in the system folders and your DAW may list plugins twice.
-VialLauncher warns you before installing, but does not remove them.
+| | Shared (default) | My folder |
+|---|---|---|
+| Windows VST3, CLAP, LV2 | `C:\Program Files\Common Files\<format>` | `%LOCALAPPDATA%\Programs\Common\<format>` (LV2: `%APPDATA%\LV2`) |
+| Windows standalone app | `C:\Program Files\VialSynth` | `%LOCALAPPDATA%\Programs\VialSynth` |
+| macOS plugins | `/Library/Audio/Plug-Ins/<format>` | `~/Library/Audio/Plug-Ins/<format>` |
+| macOS standalone app | `/Applications` | `~/Applications` |
+| Linux plugins | `/usr/lib/<vst3, clap, lv2>` | `~/.vst3`, `~/.clap`, `~/.lv2` |
+| Linux standalone app | `/usr/local/bin` | `~/.local/bin` |
+
+AU plugins go in the `Components` folder. The standalone app gets no shortcut.
+
+**Administrator rights.** Folders marked *(admin)* need them. When you install, update or uninstall there, your
+system asks for permission: User Account Control on Windows, a password dialog on macOS, polkit (`pkexec`) on
+Linux. VialLauncher itself keeps running without those rights; a short-lived copy of it makes the file changes.
+
+**Changing folders.** If something is installed elsewhere, **Update** installs it in the selected folder and then
+removes the old copy. VialLauncher warns you first, and also if another copy exists that it does not manage.
 
 ## Updating VialLauncher
 
@@ -88,6 +97,7 @@ download page. It does not replace itself: download the new file and swap it in.
 | Message | What to do |
 |---|---|
 | *GitHub refused the request* | GitHub limits anonymous requests. Wait an hour and press **Refresh**. |
+| *Administrator permission was not given* | Approve the prompt, or choose **My folder**. |
 | *Cannot replace ... Close your DAW* | The plugin is in use. Close the DAW or app and try again. |
 | *... is not in the download* | The latest release does not include that format. Untick it. |
 | *installed.json is damaged* | Fix or delete the file. Deleting it makes VialLauncher forget what it installed. |
@@ -112,7 +122,7 @@ For offline testing, `VialLauncher --releases <folder>` reads `<repo>.json` file
 
 1. Set the version in `CMakeLists.txt`.
 2. Write `.github/release-notes/<version>.md`.
-3. Push the matching tag, for example `v1.0`. The workflow builds all three systems and publishes the release.
+3. Push the matching tag, for example `v1.1`. The workflow builds all three systems and publishes the release.
 
 ## License
 

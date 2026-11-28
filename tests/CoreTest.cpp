@@ -99,14 +99,37 @@ int main()
     {
         Manifest m (record);
         CHECK (m.find ("bundle", "Vial Delay", "vst3") != nullptr);
-        CHECK (uninstall (m, "bundle", "Vial Delay", "vst3").wasOk());
-        CHECK (! target.exists() && m.find ("bundle", "Vial Delay", "vst3") == nullptr);
-
-        // a tampered record must not delete an unrelated folder
-        m.put ({ "bundle", "Vial EQ", "vst3", "1.3", root.getChildFile ("x") });
-        CHECK (uninstall (m, "bundle", "Vial EQ", "vst3").failed());
-        CHECK (root.getChildFile ("x").exists());
     }
+
+    // removal, and the guard against touching anything that is not a plugin
+    CHECK (applyOp ({ {}, target, {} }).wasOk() && ! target.exists());
+    CHECK (applyOp ({ {}, root.getChildFile ("x"), {} }).failed() && root.getChildFile ("x").exists());
+    CHECK (applyOp ({ source, root.getChildFile ("plugins/Vial EQ.vst3"), {} }).failed()); // name mismatch
+
+    // moving: install in the new place, then remove the old copy, through a plan as the admin helper does
+    const auto built = root.getChildFile ("x/VialFX-Bundle/VST3/Vial Delay.vst3");
+    const auto oldCopy = root.getChildFile ("old/Vial Delay.vst3");
+    const auto newCopy = root.getChildFile ("new/Vial Delay.vst3");
+    CHECK (applyOp ({ built, oldCopy, {} }).wasOk());
+    const auto plan = root.getChildFile ("plan.json");
+    CHECK (writePlan (plan, { { built, newCopy, {} }, { {}, oldCopy, newCopy } }));
+    CHECK (runPlan (plan) == 2);
+    CHECK (newCopy.exists() && ! oldCopy.exists());
+
+    // the same file reached twice is never deleted
+    CHECK (applyOp ({ {}, newCopy, newCopy }).wasOk() && newCopy.exists());
+
+    // a failed install stops the plan before the old copy is removed
+    CHECK (writePlan (plan, { { root.getChildFile ("gone/Vial Delay.vst3"), oldCopy, {} }, { {}, newCopy, oldCopy } }));
+    CHECK (runPlan (plan) == 0 && newCopy.exists());
+    plan.replaceWithText (R"([{"source":"relative","target":")" + newCopy.getFullPathName().replace ("\\", "\\\\") + R"("}])");
+    CHECK (runPlan (plan) == 0 && newCopy.exists());
+
+    CHECK (canWriteIn (root.getChildFile ("not/yet/there")));
+    CHECK (! root.getChildFile ("not").exists());
+    for (auto& format : { "vst3", "clap", "lv2", "standalone" })
+        CHECK (systemPluginFolder (format) != userPluginFolder (format));
+
     record.replaceWithText ("not json");
     Manifest broken (record);
     CHECK (! broken.isReadable() && ! broken.put ({ "a", "b", "vst3", "1", target }));

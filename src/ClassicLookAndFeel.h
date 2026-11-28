@@ -49,6 +49,11 @@ public:
         setColour (TextButton::textColourOffId, dark);
         setColour (ListBox::backgroundColourId, light);
         setColour (ScrollBar::thumbColourId, face);
+        setColour (ComboBox::textColourId, dark);
+        setColour (PopupMenu::backgroundColourId, light);
+        setColour (PopupMenu::textColourId, dark);
+        setColour (PopupMenu::highlightedBackgroundColourId, navy);
+        setColour (PopupMenu::highlightedTextColourId, light);
         setColour (AlertWindow::backgroundColourId, face);
         setColour (AlertWindow::textColourId, dark);
         setColour (AlertWindow::outlineColourId, dark);
@@ -125,6 +130,40 @@ public:
             for (int i = 0; i < 3; ++i)
                 g.fillRect (3 + start + i * 10, 3, 8, h - 6);
         }
+    }
+
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return font(); }
+    juce::Font getPopupMenuFont() override                { return font(); }
+
+    void drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box) override
+    {
+        g.setColour (box.isEnabled() ? light : face);
+        g.fillRect (0, 0, w, h);
+        bevel (g, { w, h }, true);
+
+        juce::Rectangle<int> button (w - 18, 2, 16, h - 4);
+        g.setColour (face);
+        g.fillRect (button);
+        bevel (g, button, false);
+        const auto c = button.getCentre().toFloat();
+        juce::Path arrow;
+        arrow.addTriangle (c.x - 4.0f, c.y - 2.0f, c.x + 4.0f, c.y - 2.0f, c.x, c.y + 2.0f);
+        g.setColour (box.isEnabled() ? dark : shadow);
+        g.fillPath (arrow);
+    }
+
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    {
+        label.setBounds (2, 1, box.getWidth() - 21, box.getHeight() - 2);
+        label.setFont (font());
+        label.setMinimumHorizontalScale (1.0f);
+    }
+
+    void drawPopupMenuBackground (juce::Graphics& g, int w, int h) override
+    {
+        g.fillAll (light);
+        g.setColour (dark);
+        g.drawRect (0, 0, w, h);
     }
 
     int getDefaultScrollbarWidth() override { return 16; }

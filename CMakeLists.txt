@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(VialLauncher VERSION 1.0 LANGUAGES C CXX)
+project(VialLauncher VERSION 1.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>") # no VC++ redistributable needed
@@ -26,7 +26,7 @@ function(vial_common target)
 endfunction()
 
 juce_add_gui_app(VialLauncher PRODUCT_NAME "VialLauncher" NEEDS_CURL TRUE)
-target_sources(VialLauncher PRIVATE src/Core.cpp src/Main.cpp)
+target_sources(VialLauncher PRIVATE src/Core.cpp src/Main.cpp src/Elevate.cpp)
 vial_common(VialLauncher)
 
 juce_add_console_app(core_test PRODUCT_NAME "core_test" NEEDS_CURL TRUE)

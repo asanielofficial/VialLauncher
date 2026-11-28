@@ -22,7 +22,7 @@ Architecture: amd64
 Maintainer: asanielofficial <https://github.com/asanielofficial>
 Section: sound
 Priority: optional
-Depends: libc6, libstdc++6, libfreetype6, libcurl4 | libcurl4t64, libx11-6, libxext6, libxinerama1, libxrandr2, libxcursor1, tar
+Depends: libc6, libstdc++6, libfreetype6, libcurl4 | libcurl4t64, libx11-6, libxext6, libxinerama1, libxrandr2, libxcursor1, tar, pkexec | policykit-1
 Description: Install and update VialSynth, VialFX and VialFX-Bundle
 CONTROL
 dpkg-deb --root-owner-group --build "$work/deb" VialLauncher-linux-amd64.deb

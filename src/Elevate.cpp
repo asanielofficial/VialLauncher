@@ -1,0 +1,34 @@
+#include "Elevate.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#include <stdlib.h>
+
+long runWithUac (const std::wstring& exe, const std::wstring& plan)
+{
+    const std::wstring parameters = L"--apply \"" + plan + L"\"";
+
+    SHELLEXECUTEINFOW info {};
+    info.cbSize = sizeof (info);
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = L"runas";
+    info.lpFile = exe.c_str();
+    info.lpParameters = parameters.c_str();
+    info.nShow = SW_HIDE;
+
+    if (! ShellExecuteExW (&info) || info.hProcess == nullptr)
+        return -1;
+
+    WaitForSingleObject (info.hProcess, INFINITE);
+    DWORD code = 0;
+    const bool read = GetExitCodeProcess (info.hProcess, &code) != 0;
+    CloseHandle (info.hProcess);
+    return read ? (long) code : -1;
+}
+
+std::wstring planFromCommandLine()
+{
+    return __argc == 3 && std::wstring (__wargv[1]) == L"--apply" ? std::wstring (__wargv[2]) : std::wstring();
+}
+#endif

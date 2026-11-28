@@ -1,5 +1,10 @@
 #include "Core.h"
 #include "ClassicLookAndFeel.h"
+#include "Elevate.h"
+
+#ifndef _WIN32
+ #include <sys/stat.h>
+#endif
 
 using namespace juce;
 using namespace vial;
@@ -13,36 +18,95 @@ static File dataFolder()
     return base.getChildFile ("VialLauncher");
 }
 
-struct Target { String plugin, format; File path; };
+struct Target { String plugin, format; File path, old; }; // old: where it is now, if it has to move
 
-// Downloads and installs on a background thread so the window stays responsive.
+static const char* const doneMarker = "viallauncher-done:";
+
+// Runs the operations with administrator rights, after the system's own prompt.
+// Returns how many succeeded, or -1 if permission was not given.
+static int applyAsAdmin (const std::vector<FileOp>& ops, const File& temp)
+{
+    const auto plan = temp.getChildFile ("plan.json");
+    if (! writePlan (plan, ops)) return -1;
+    auto exe = File::getSpecialLocation (File::currentExecutableFile).getFullPathName();
+
+   #if JUCE_WINDOWS
+    const auto code = runWithUac (exe.toWideCharPointer(), plan.getFullPathName().toWideCharPointer());
+    return code >= helperExitBase ? (int) code - helperExitBase : -1;
+   #else
+    StringArray command;
+   #if JUCE_MAC
+    auto quoted = [] (const String& s) { return "'" + s.replace ("'", "'\\''") + "'"; };
+    const auto shell = quoted (exe) + " --apply " + quoted (plan.getFullPathName());
+    command = { "/usr/bin/osascript", "-e", "do shell script \"" + shell.replace ("\\", "\\\\").replace ("\"", "\\\"")
+                                             + "\" with administrator privileges" };
+   #else
+    // Inside an AppImage the program has to be started through the AppImage file itself.
+    exe = SystemStats::getEnvironmentVariable ("APPIMAGE", exe);
+    command = { "pkexec", exe, "--apply", plan.getFullPathName() };
+   #endif
+    ChildProcess process;
+    if (! process.start (command)) return -1;
+    const auto output = process.readAllProcessOutput();
+    return output.contains (doneMarker) ? output.fromLastOccurrenceOf (doneMarker, false, false).getIntValue() : -1;
+   #endif
+}
+
+// Downloads, installs and removes on a background thread so the window stays responsive.
 class InstallJob : public Thread
 {
 public:
-    InstallJob (Product p, Release r, std::vector<Target> t, Manifest& m)
-        : Thread ("install"), product (std::move (p)), release (std::move (r)), targets (std::move (t)), manifest (m) {}
+    InstallJob (Product p, Release r, std::vector<Target> t, bool removing, Manifest& m)
+        : Thread ("install"), product (std::move (p)), release (std::move (r)), targets (std::move (t)),
+          remove (removing), manifest (m) {}
     ~InstallJob() override { stopThread (30000); }
 
     std::function<void (String, double)> onProgress;
     std::function<void (Result)> onDone;
+    std::atomic<bool> applying { false }; // files are being changed: do not quit now
 
     void run() override
     {
         const auto temp = File::getSpecialLocation (File::tempDirectory).getNonexistentChildFile ("viallauncher", "");
-        const auto result = install (temp);
+        const auto result = work (temp);
+        applying = false;
         temp.deleteRecursively();
         MessageManager::callAsync ([done = onDone, result] { done (result); });
     }
 
 private:
+    struct Step { FileOp op; Target target; int dependsOn = -1; bool done = false; };
+
     void report (const String& text, double value)
     {
         MessageManager::callAsync ([f = onProgress, text, value] { f (text, value); });
     }
 
-    Result install (const File& temp)
+    Result work (const File& temp)
     {
         if (temp.createDirectory().failed()) return Result::fail ("Cannot create a temporary folder.");
+
+        std::vector<Step> steps;
+        if (remove)
+        {
+            for (auto& t : targets)
+                if (const auto* item = manifest.find (product.id, t.plugin, t.format))
+                    steps.push_back ({ { {}, item->path, {} }, t });
+        }
+        else
+        {
+            const auto result = prepare (temp, steps);
+            if (result.failed()) return result;
+        }
+
+        applying = true;
+        report (remove ? "Removing..." : "Installing...", -1.0);
+        return apply (temp, steps);
+    }
+
+    // Downloads and unpacks everything before anything on disk is changed.
+    Result prepare (const File& temp, std::vector<Step>& steps)
+    {
         std::map<String, File> unpacked; // asset name -> folder, so shared archives download once
 
         for (auto& target : targets)
@@ -71,22 +135,79 @@ private:
             }
 
             if (threadShouldExit()) return Result::fail ("Cancelled.");
-            report ("Installing " + target.plugin + " (" + formatLabel (target.format) + ")", -1.0);
 
-            const auto source = findItem (unpacked[asset->name], itemFileName (target.plugin, target.format, currentOs()));
-            if (source == File()) return Result::fail (itemFileName (target.plugin, target.format, currentOs()) + " is not in the download.");
+            const auto name = itemFileName (target.plugin, target.format, currentOs());
+            const auto source = findItem (unpacked[asset->name], name);
+            if (source == File()) return Result::fail (name + " is not in the download.");
 
-            const auto result = replaceItem (source, target.path);
-            if (result.failed()) return result;
-            if (! manifest.put ({ product.id, target.plugin, target.format, release.version, target.path }))
-                return Result::fail ("Installed, but the install record could not be saved.");
+            steps.push_back ({ { source, target.path, {} }, target });
+            if (target.old != File() && target.old != target.path && target.old.exists())
+                steps.push_back ({ { {}, target.old, target.path }, target, (int) steps.size() - 1 });
         }
         return Result::ok();
+    }
+
+    // Three passes so there is at most one password or UAC prompt, and an old copy
+    // is only removed once its replacement is in place.
+    Result apply (const File& temp, std::vector<Step>& steps)
+    {
+        std::vector<bool> admin;
+        for (auto& s : steps) admin.push_back (needsAdmin (s.op));
+
+        for (size_t i = 0; i < steps.size(); ++i)
+            if (! admin[i] && steps[i].dependsOn < 0)
+            {
+                const auto result = applyOp (steps[i].op);
+                if (result.failed()) return result;
+                const auto recorded = record (steps[i]);
+                if (recorded.failed()) return recorded;
+            }
+
+        std::vector<FileOp> ops;
+        std::vector<size_t> index;
+        for (size_t i = 0; i < steps.size(); ++i)
+            if (admin[i]) { ops.push_back (steps[i].op); index.push_back (i); }
+
+        if (! ops.empty())
+        {
+            report ("Waiting for administrator permission...", -1.0);
+            const int done = applyAsAdmin (ops, temp);
+            if (done < 0)
+                return Result::fail ("Administrator permission was not given. Choose a user folder to avoid it.");
+            for (int i = 0; i < jmin (done, (int) index.size()); ++i)
+            {
+                const auto recorded = record (steps[index[(size_t) i]]);
+                if (recorded.failed()) return recorded;
+            }
+            if (done < (int) ops.size())
+                return Result::fail ("Could not change " + ops[(size_t) done].target.getFileName() + ". Close your DAW and try again.");
+        }
+
+        for (size_t i = 0; i < steps.size(); ++i)
+            if (! admin[i] && steps[i].dependsOn >= 0 && steps[(size_t) steps[i].dependsOn].done)
+            {
+                const auto result = applyOp (steps[i].op);
+                if (result.failed()) return result;
+            }
+        return Result::ok();
+    }
+
+    Result record (Step& step)
+    {
+        step.done = true;
+        const auto& t = step.target;
+        bool saved = true;
+        if (step.op.source != File())
+            saved = manifest.put ({ product.id, t.plugin, t.format, release.version, step.op.target });
+        else if (remove)
+            saved = manifest.remove (product.id, t.plugin, t.format);
+        return saved ? Result::ok() : Result::fail ("Files changed, but the install record could not be saved.");
     }
 
     Product product;
     Release release;
     std::vector<Target> targets;
+    bool remove;
     Manifest& manifest; // the UI does not touch it while a job runs
 };
 
@@ -148,6 +269,8 @@ private:
 class MainView : public Component, private ListBoxModel
 {
 public:
+    bool isChangingFiles() const { return job != nullptr && job->applying; }
+
     explicit MainView (File releases) : manifest (dataFolder().getChildFile ("installed.json")),
                                         settings (dataFolder().getChildFile ("folders.json")), checker (releases), selfUpdate (releases)
     {
@@ -156,7 +279,7 @@ public:
         list.getViewport()->setScrollBarThickness (16);
         addAndMakeVisible (list);
 
-        for (auto* l : { &title, &info, &formatsLabel, &pluginsLabel, &folderLabel, &status })
+        for (auto* l : { &title, &info, &formatsLabel, &pluginsLabel, &status })
         {
             l->setFont (classic::font (l == &title));
             l->setMinimumHorizontalScale (1.0f);
@@ -170,7 +293,7 @@ public:
         pluginView.setScrollBarThickness (16);
         addAndMakeVisible (pluginView);
 
-        for (auto* b : { &selectAll, &selectNone, &changeFolder, &refresh, &installButton, &removeButton })
+        for (auto* b : { &selectAll, &selectNone, &refresh, &installButton, &removeButton })
             addAndMakeVisible (b);
         addAndMakeVisible (progressBar);
         progressBar.setPercentageDisplay (false);
@@ -178,7 +301,6 @@ public:
 
         selectAll.onClick    = [this] { for (auto* t : pluginToggles) t->setToggleState (true, dontSendNotification); update(); };
         selectNone.onClick   = [this] { for (auto* t : pluginToggles) t->setToggleState (false, dontSendNotification); update(); };
-        changeFolder.onClick = [this] { chooseFolder(); };
         refresh.onClick      = [this] { check(); };
         installButton.onClick = [this] { confirmInstall(); };
         removeButton.onClick  = [this] { confirmRemove(); };
@@ -206,7 +328,7 @@ public:
             if (safe != nullptr) safe->offerUpdate (version);
         };
 
-        setSize (660, 460);
+        setSize (660, 560);
         list.selectRow (0);
         if (! manifest.isReadable())
             status.setText ("installed.json is damaged. Fix or delete it before installing.", dontSendNotification);
@@ -253,9 +375,13 @@ public:
         row.removeFromRight (6);
         selectAll.setBounds (row.removeFromRight (90).reduced (0, 2));
 
-        auto folderRow = area.removeFromBottom (25);
-        changeFolder.setBounds (folderRow.removeFromRight (90));
-        folderLabel.setBounds (folderRow);
+        auto folderArea = area.removeFromBottom (folderBoxes.size() * 26);
+        for (int i = 0; i < folderBoxes.size(); ++i)
+        {
+            auto line = folderArea.removeFromTop (26).reduced (0, 2);
+            folderLabels[i]->setBounds (line.removeFromLeft (52));
+            folderBoxes[i]->setBounds (line);
+        }
         area.removeFromBottom (6);
         pluginView.setBounds (area.reduced (2));
 
@@ -296,6 +422,7 @@ private:
             t->onClick = [this] { update(); };
             addAndMakeVisible (t);
         }
+        buildFolderBoxes();
         pluginToggles.clear();
         for (auto& name : p.plugins)
         {
@@ -306,6 +433,7 @@ private:
             pluginPanel.addAndMakeVisible (t);
         }
         resized();
+        repaint(); // the sunken borders move with the number of folder rows
         update();
     }
 
@@ -314,7 +442,81 @@ private:
     File folderFor (const String& format) const
     {
         const auto found = folders.find (format);
-        return found != folders.end() ? found->second : defaultPluginFolder (format);
+        return found != folders.end() ? found->second : systemPluginFolder (format);
+    }
+
+    enum { sharedId = 1, userId, customId, browseId };
+
+    void buildFolderBoxes()
+    {
+        folderBoxes.clear();
+        folderLabels.clear();
+        for (auto& format : product().formats (currentOs()))
+        {
+            auto* label = folderLabels.add (new Label ({}, formatLabel (format) + ":"));
+            label->setFont (classic::font());
+            label->setMinimumHorizontalScale (1.0f);
+            addAndMakeVisible (label);
+
+            auto* box = folderBoxes.add (new ComboBox());
+            box->setComponentID (format);
+            fillFolderBox (*box);
+            box->onChange = [this, box] { folderChosen (*box); };
+            addAndMakeVisible (box);
+        }
+    }
+
+    void fillFolderBox (ComboBox& box)
+    {
+        const auto format = box.getComponentID();
+        auto text = [] (const String& kind, const File& f)
+        {
+            return kind + ": " + f.getFullPathName() + (canWriteIn (f) ? "" : "  (admin)");
+        };
+        const auto shared = systemPluginFolder (format), user = userPluginFolder (format), current = folderFor (format);
+
+        box.clear (dontSendNotification);
+        box.addItem (text ("Shared", shared), sharedId);
+        box.addItem (text ("My folder", user), userId);
+        if (current != shared && current != user)
+            box.addItem (text ("Custom", current), customId);
+        box.addItem ("Browse...", browseId);
+        box.setSelectedId (current == shared ? sharedId : current == user ? userId : customId, dontSendNotification);
+        box.setTooltip (current.getFullPathName());
+    }
+
+    void folderChosen (ComboBox& box)
+    {
+        const auto format = box.getComponentID();
+        const int id = box.getSelectedId();
+        if (id == sharedId)    setFolder (format, systemPluginFolder (format));
+        else if (id == userId) setFolder (format, userPluginFolder (format));
+        else if (id == browseId)
+        {
+            chooser = std::make_unique<FileChooser> ("Folder for " + formatLabel (format), folderFor (format));
+            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                [safe = SafePointer<MainView> (this), format] (const FileChooser& fc)
+                {
+                    if (safe != nullptr) // cancelled: keep the folder, but reset the box
+                        safe->setFolder (format, fc.getResult() != File() ? fc.getResult() : safe->folderFor (format));
+                });
+        }
+    }
+
+    void setFolder (const String& format, const File& folder)
+    {
+        if (folder == systemPluginFolder (format)) folders.erase (format);
+        else                                       folders[format] = folder;
+
+        auto* o = new DynamicObject();
+        for (auto& f : folders) o->setProperty (f.first, f.second.getFullPathName());
+        settings.getParentDirectory().createDirectory();
+        settings.replaceWithText (JSON::toString (var (o)));
+
+        for (auto* box : folderBoxes)
+            if (box->getComponentID() == format)
+                fillFolderBox (*box);
+        update();
     }
 
     std::vector<Target> checkedTargets() const
@@ -326,9 +528,8 @@ private:
                 {
                     const auto format = f->getComponentID(), plugin = p->getComponentID();
                     const auto* item = manifest.find (product().id, plugin, format);
-                    // Updates go where the plugin already is.
-                    result.push_back ({ plugin, format, item != nullptr ? item->path
-                                        : folderFor (format).getChildFile (itemFileName (plugin, format, currentOs())) });
+                    result.push_back ({ plugin, format, folderFor (format).getChildFile (itemFileName (plugin, format, currentOs())),
+                                        item != nullptr ? item->path : File() });
                 }
         return result;
     }
@@ -354,12 +555,10 @@ private:
             pluginToggles[i]->setButtonText (have.isEmpty() ? name : name + "   [installed: " + have.joinIntoString (", ") + "]");
         }
 
-        StringArray paths;
-        for (auto* f : formatToggles)
-            if (f->getToggleState())
-                paths.addIfNotAlreadyThere (folderFor (f->getComponentID()).getFullPathName());
-        folderLabel.setText ("Install to: " + paths.joinIntoString ("; "), dontSendNotification);
-        folderLabel.setTooltip (paths.joinIntoString ("\n"));
+        for (auto* box : folderBoxes)
+            for (auto* f : formatToggles)
+                if (f->getComponentID() == box->getComponentID())
+                    box->setEnabled (f->getToggleState());
 
         const auto targets = checkedTargets();
         bool anyInstalled = false;
@@ -370,7 +569,6 @@ private:
         installButton.setEnabled (idle && ! targets.empty() && release.version.isNotEmpty());
         removeButton.setEnabled (idle && anyInstalled);
         installButton.setButtonText (anyInstalled ? "Update" : "Install");
-        changeFolder.setEnabled (idle && ! paths.isEmpty());
     }
 
     void check()
@@ -381,27 +579,6 @@ private:
         list.repaint();
         update();
         checker.startThread();
-    }
-
-    void chooseFolder()
-    {
-        // One format at a time: the first one ticked.
-        String format;
-        for (auto* f : formatToggles)
-            if (f->getToggleState()) { format = f->getComponentID(); break; }
-
-        chooser = std::make_unique<FileChooser> ("Folder for " + formatLabel (format) + " plugins", folderFor (format));
-        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
-            [this, format] (const FileChooser& fc)
-            {
-                if (fc.getResult() == File()) return;
-                folders[format] = fc.getResult();
-                auto* o = new DynamicObject();
-                for (auto& f : folders) o->setProperty (f.first, f.second.getFullPathName());
-                settings.getParentDirectory().createDirectory();
-                settings.replaceWithText (JSON::toString (var (o)));
-                update();
-            });
     }
 
     void ask (const String& heading, const String& message, const String& yes, std::function<void()> then,
@@ -415,32 +592,35 @@ private:
     void confirmInstall()
     {
         const auto targets = checkedTargets();
-        StringArray foreign;    // present on disk but not installed by us
-        StringArray systemWide; // copies for all users, for example from the old installers
+        StringArray foreign; // at the destination but not installed by us
+        StringArray others;  // another copy a DAW would also find
+        int moving = 0;
         for (auto& t : targets)
         {
-            if (manifest.find (product().id, t.plugin, t.format) == nullptr && t.path.exists())
+            if (t.old != File() && t.old != t.path && t.old.exists())
+                ++moving;
+            else if (t.old == File() && t.path.exists())
                 foreign.add (t.path.getFileName());
 
-            const auto folder = systemPluginFolder (t.format);
-            if (folder != File())
+            for (auto& folder : { systemPluginFolder (t.format), userPluginFolder (t.format) })
             {
                 const auto other = folder.getChildFile (t.path.getFileName());
-                if (other != t.path && other.exists())
-                    systemWide.add (other.getFullPathName());
+                if (other != t.path && other != t.old && other.exists())
+                    others.add (other.getFullPathName());
             }
         }
 
         String message;
+        if (moving > 0)
+            message << moving << " installed item(s) will move to the selected folder.\n\n";
         if (! foreign.isEmpty())
             message << foreign.size() << " item(s) will be replaced that VialLauncher did not install, for example "
                     << foreign[0] << ".\n\n";
-        if (! systemWide.isEmpty())
-            message << "Other copies exist, perhaps from an old installer, so your DAW may list plugins twice. "
-                       "Remove them first if you do not want that, for example:\n" << systemWide[0];
+        if (! others.isEmpty())
+            message << "Other copies exist, so your DAW may list plugins twice, for example:\n" << others[0];
 
-        if (message.isEmpty()) { install (targets); return; }
-        ask ("Before installing", message.trim(), "Install", [this, targets] { install (targets); });
+        if (message.isEmpty()) { start (targets, false); return; }
+        ask ("Before installing", message.trim(), "Install", [this, targets] { start (targets, false); });
     }
 
     void offerUpdate (const String& version)
@@ -451,9 +631,10 @@ private:
              [] { URL (launcherDownloadPage).launchInDefaultBrowser(); }, "Later");
     }
 
-    void install (std::vector<Target> targets)
+    void start (std::vector<Target> targets, bool removing)
     {
-        job = std::make_unique<InstallJob> (product(), releaseList[(size_t) selected], targets, manifest);
+        if (job != nullptr) return;
+        job = std::make_unique<InstallJob> (product(), releaseList[(size_t) selected], targets, removing, manifest);
         SafePointer<MainView> safe (this);
         job->onProgress = [safe] (String text, double value)
         {
@@ -461,12 +642,12 @@ private:
             safe->status.setText (text, dontSendNotification);
             safe->progress = value;
         };
-        job->onDone = [safe] (Result result)
+        job->onDone = [safe, removing] (Result result)
         {
             if (safe == nullptr) return;
             safe->job.reset();
             safe->setBusy (false);
-            safe->status.setText (result.wasOk() ? "Done. Rescan plugins in your DAW." : result.getErrorMessage(), dontSendNotification);
+            safe->status.setText (result.failed() ? result.getErrorMessage() : removing ? String ("Removed.") : String ("Done. Rescan plugins in your DAW."), dontSendNotification);
             safe->update();
         };
         progress = -1.0;
@@ -478,28 +659,18 @@ private:
     {
         progressBar.setVisible (busy);
         for (auto* c : { (Component*) &list, (Component*) &selectAll, (Component*) &selectNone, (Component*) &refresh,
-                         (Component*) &installButton, (Component*) &removeButton, (Component*) &changeFolder })
+                         (Component*) &installButton, (Component*) &removeButton })
             c->setEnabled (! busy);
         for (auto* t : formatToggles) t->setEnabled (! busy);
         for (auto* t : pluginToggles) t->setEnabled (! busy);
+        for (auto* b : folderBoxes) b->setEnabled (! busy);
     }
 
     void confirmRemove()
     {
         const auto targets = checkedTargets();
-        const auto id = product().id;
         ask ("Uninstall", "Remove the ticked plugins that VialLauncher installed? Presets and skins are kept.", "Remove",
-             [this, targets, id]
-             {
-                 String message = "Removed.";
-                 for (auto& t : targets)
-                 {
-                     const auto result = uninstall (manifest, id, t.plugin, t.format);
-                     if (result.failed()) { message = result.getErrorMessage(); break; }
-                 }
-                 status.setText (message, dontSendNotification);
-                 update();
-             });
+             [this, targets] { start (targets, true); });
     }
 
     Manifest manifest;
@@ -512,13 +683,13 @@ private:
 
     ListBox list;
     Label title, info, formatsLabel, pluginsLabel, status;
-    Label folderLabel;
+    OwnedArray<Label> folderLabels;
+    OwnedArray<ComboBox> folderBoxes;
     TooltipWindow tooltips { this };
     OwnedArray<ToggleButton> formatToggles, pluginToggles;
     Component pluginPanel;
     Viewport pluginView;
-    TextButton selectAll { "Select all" }, selectNone { "Select none" }, changeFolder { "Change..." },
-               refresh { "Refresh" }, installButton { "Install" }, removeButton { "Uninstall" };
+    TextButton selectAll { "Select all" }, selectNone { "Select none" },  refresh { "Refresh" }, installButton { "Install" }, removeButton { "Uninstall" };
     ProgressBar progressBar { progress };
     std::unique_ptr<FileChooser> chooser;
     std::unique_ptr<InstallJob> job;
@@ -543,6 +714,11 @@ public:
     }
     BorderSize<int> getBorderThickness() override { return BorderSize<int> (3); }
     void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }
+    bool isChangingFiles() const
+    {
+        auto* view = dynamic_cast<MainView*> (getContentComponent());
+        return view != nullptr && view->isChangingFiles();
+    }
 };
 
 class App : public JUCEApplication
@@ -551,6 +727,11 @@ public:
     const String getApplicationName() override    { return JUCE_APPLICATION_NAME_STRING; }
     const String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override    { return false; }
+
+    void systemRequestedQuit() override
+    {
+        if (window == nullptr || ! window->isChangingFiles()) quit();
+    }
 
     void initialise (const String&) override
     {
@@ -574,4 +755,27 @@ private:
     std::unique_ptr<Window> window;
 };
 
-START_JUCE_APPLICATION (App)
+JUCE_CREATE_APPLICATION_DEFINE (App)
+
+// Started with "--apply <plan>" (with administrator rights) it only changes files and never opens a window.
+extern "C" JUCE_MAIN_FUNCTION
+{
+    File plan;
+   #if JUCE_WINDOWS
+    const auto path = planFromCommandLine();
+    if (! path.empty()) plan = File (String (path.c_str()));
+   #else
+    if (argc == 3 && String (argv[1]) == "--apply") plan = File (String (CharPointer_UTF8 (argv[2])));
+    if (plan != File()) umask (022); // everyone must be able to read what is installed for all users
+   #endif
+
+    if (plan != File())
+    {
+        const int done = runPlan (plan);
+        std::cout << doneMarker << done << std::endl;
+        return helperExitBase + done;
+    }
+
+    JUCEApplicationBase::createInstance = &juce_CreateApplication;
+    return JUCEApplicationBase::main (JUCE_MAIN_FUNCTION_ARGS);
+}
