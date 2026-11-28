@@ -1,5 +1,5 @@
 name: Build VialLauncher
-# Every push builds and tests. Pushing a tag such as v0.2.0 also publishes a release, which is what the
+# Every push builds and tests. Pushing a tag such as v1.0 also publishes a release, which is what the
 # launcher's update check looks for. The tag must match the version in CMakeLists.txt.
 on: [workflow_dispatch, push]
 permissions:
@@ -62,4 +62,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest --title "VialLauncher ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest --title "VialLauncher ${GITHUB_REF_NAME#v}" --notes-file ".github/release-notes/${GITHUB_REF_NAME#v}.md"

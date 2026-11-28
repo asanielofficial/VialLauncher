@@ -1,54 +1,111 @@
 # VialLauncher
 
-Installs, updates and uninstalls VialSynth, VialFX and VialFX-Bundle from their latest GitHub releases.
-Windows, macOS and Linux, with a Windows classic look on all three. Version 0.2 prototype.
+Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
+[VialFX](https://github.com/asanielofficial/vialfx) and
+[VialFX-Bundle](https://github.com/asanielofficial/vialfx-bundle) from one window. For Windows, macOS and Linux.
 
-At startup it checks this repository's latest release and offers to open the download page if it is newer.
+![VialLauncher showing the VialFX-Bundle plugin list](docs/screenshot.png)
 
-**Releasing:** set the version in `CMakeLists.txt`, then push a matching tag (`v0.2.0`). The workflow builds all
-three platforms and publishes the release.
+*Screenshot from the Linux build with sample version numbers.*
 
-**Formats:** VST3 and CLAP everywhere; AU on macOS; LV2 (VialSynth: Linux only); VialSynth standalone app.
+> **Status:** version 1.0. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
-## Build
+## Download
 
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-    cmake --build build --config Release
-    ctest --test-dir build -C Release
+Get the file for your system from the [latest release](https://github.com/asanielofficial/viallauncher/releases/latest).
 
-CMake downloads JUCE 7.0.12 (or pass `-DJUCE_DIR=<checkout>`). Linux needs the X11, FreeType, ALSA and
-curl development packages (see `.github/workflows/build.yml`). The app is in `build/VialLauncher_artefacts/`.
+| System | File | To run |
+|---|---|---|
+| Windows | `VialLauncher-windows.zip` | Unzip and run `VialLauncher.exe` |
+| macOS (Apple Silicon and Intel) | `VialLauncher-macos.zip` | Unzip and open `VialLauncher.app` |
+| Linux | `VialLauncher-linux.tar.gz` | Unpack and run `./VialLauncher` (needs libcurl and FreeType) |
 
-## Where plugins go
+The builds are not signed with a developer certificate. On Windows choose *More info > Run anyway*. On macOS
+right-click the app and choose *Open*, or allow it in System Settings > Privacy & Security.
 
-Per-user folders, so no administrator rights are needed. "Change..." picks another folder (for the first
-ticked format).
+## Using it
 
-| Plugins | Default |
-|---|---|
-| Windows | `%LOCALAPPDATA%\Programs\Common\<VST3 or CLAP>` |
-| macOS | `~/Library/Audio/Plug-Ins/<VST3, CLAP or Components>` |
-| Linux | `~/.vst3`, `~/.clap`, `~/.lv2` |
+1. Pick a product on the left.
+2. Tick the formats you want. Only VST3 is ticked to begin with.
+3. For VialFX-Bundle, tick the plugins you want.
+4. Press **Install** (it reads **Update** if something ticked is already installed).
+5. Rescan plugins in your DAW.
 
-On Windows, LV2 goes to `%APPDATA%\LV2`. The standalone app goes to `%LOCALAPPDATA%\Programs\VialSynth`,
-`~/Applications` or `~/.local/bin`; no shortcut is created.
+**Uninstall** removes the ticked items that VialLauncher installed. Presets and skins are kept.
+**Refresh** asks GitHub for the latest versions again.
 
-## Behaviour
+## Formats
 
-- Installs from the zips and tarball of each release.
-- Warns before installing if a system-wide copy exists, for example from an old installer.
-- Checks the download size, and the SHA-256 when GitHub supplies one.
-- Uninstall removes only what the launcher recorded in `installed.json`. Presets and skins are not touched.
+| Product | VST3 | CLAP | AU | LV2 | Standalone app |
+|---|---|---|---|---|---|
+| VialSynth | all | all | macOS | Linux | all |
+| VialFX | all | all | macOS | all | |
+| VialFX-Bundle | all | all | macOS | all | |
+
+"all" means Windows, macOS and Linux. A format can be installed only if the product's latest release includes it.
+
+## Where files go
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| VST3 | `%LOCALAPPDATA%\Programs\Common\VST3` | `~/Library/Audio/Plug-Ins/VST3` | `~/.vst3` |
+| CLAP | `%LOCALAPPDATA%\Programs\Common\CLAP` | `~/Library/Audio/Plug-Ins/CLAP` | `~/.clap` |
+| AU | | `~/Library/Audio/Plug-Ins/Components` | |
+| LV2 | `%APPDATA%\LV2` | `~/Library/Audio/Plug-Ins/LV2` | `~/.lv2` |
+| Standalone app | `%LOCALAPPDATA%\Programs\VialSynth` | `~/Applications` | `~/.local/bin` |
+
+These are per-user folders, so no administrator rights are needed. If your DAW does not find the plugins, add the
+folder to its plugin search paths. **Change...** picks another folder for the first ticked format; an item that is
+already installed is updated where it is. The standalone app gets no shortcut.
+
+If you used the old installers, their copies are still in the system folders and your DAW may list plugins twice.
+VialLauncher warns you before installing, but does not remove them.
+
+## Updating VialLauncher
+
+At startup it compares its version with the latest release here. If there is a newer one, it offers to open the
+download page. It does not replace itself: download the new file and swap it in.
+
+## Safety and privacy
+
+- It contacts GitHub only: to read the latest releases and to download the files you ask for.
+- Downloads must come from the matching `asanielofficial` repository. Size is checked, and SHA-256 when GitHub supplies it.
 - A failed update keeps the previous version.
+- Uninstall deletes only what is recorded in `installed.json`, kept with the folder settings in
+  `%APPDATA%\VialLauncher`, `~/Library/Application Support/VialLauncher` or `~/.config/VialLauncher`.
 
-## Not done yet
+## Troubleshooting
 
-- Removing system-wide copies left by the old installers.
-- Writing to protected folders such as `C:\Program Files\Common Files` without running as administrator.
-- Replacing the launcher automatically (it only opens the download page), release notes view, nightly channel, signing and packaging.
+| Message | What to do |
+|---|---|
+| *GitHub refused the request* | GitHub limits anonymous requests. Wait an hour and press **Refresh**. |
+| *Cannot replace ... Close your DAW* | The plugin is in use. Close the DAW or app and try again. |
+| *... is not in the download* | The latest release does not include that format. Untick it. |
+| *installed.json is damaged* | Fix or delete the file. Deleting it makes VialLauncher forget what it installed. |
 
-For offline testing, `VialLauncher --releases <folder>` reads `<repo>.json` files (including `viallauncher.json`) instead of GitHub.
+## Building
+
+You need CMake 3.22 or newer and a C++17 compiler.
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release
+```
+
+CMake downloads JUCE 7.0.12, or pass `-DJUCE_DIR=<checkout>`. The app is built in `build/VialLauncher_artefacts/`.
+Linux also needs the X11, FreeType, ALSA and curl development packages
+(see [the workflow](.github/workflows/build.yml)).
+
+For offline testing, `VialLauncher --releases <folder>` reads `<repo>.json` files instead of asking GitHub.
+
+## Releasing
+
+1. Set the version in `CMakeLists.txt`.
+2. Write `.github/release-notes/<version>.md`.
+3. Push the matching tag, for example `v1.0`. The workflow builds all three systems and publishes the release.
 
 ## License
 
-GPLv3, see `LICENSE`.
+GPLv3, see [LICENSE](LICENSE). Built with [JUCE](https://github.com/juce-framework/JUCE) 7.
