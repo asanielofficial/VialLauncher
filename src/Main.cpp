@@ -1,5 +1,6 @@
 #include "Core.h"
-#include "ClassicLookAndFeel.h"
+#include "ClassicLook.h"
+#include "Preferences.h"
 #include "Elevate.h"
 
 #ifndef _WIN32
@@ -266,14 +267,24 @@ private:
 };
 
 //==============================================================================
-class MainView : public Component, private ListBoxModel
+class MainView : public Component, private ListBoxModel, private MenuBarModel
 {
 public:
     bool isChangingFiles() const { return job != nullptr && job->applying; }
 
-    explicit MainView (File releases) : manifest (dataFolder().getChildFile ("installed.json")),
+    MainView (File releases, classic::Look& lookToUse) : look (lookToUse), manifest (dataFolder().getChildFile ("installed.json")),
                                         settings (dataFolder().getChildFile ("folders.json")), checker (releases), selfUpdate (releases)
     {
+        PropertiesFile::Options options;
+        options.applicationName = "settings";
+        preferenceFile = std::make_unique<PropertiesFile> (dataFolder().getChildFile ("settings.xml"), options);
+        prefs.load (*preferenceFile);
+        look.applyTheme (prefs.theme, prefs.darkMode);
+
+        menu.setModel (this);
+        addAndMakeVisible (menu);
+        setWantsKeyboardFocus (true);
+
         list.setModel (this);
         list.setRowHeight (36);
         list.getViewport()->setScrollBarThickness (16);
@@ -328,29 +339,57 @@ public:
             if (safe != nullptr) safe->offerUpdate (version);
         };
 
-        setSize (660, 560);
-        list.selectRow (0);
+        setSize (660, 582);
+        list.selectRow (prefs.rememberProduct ? jlimit (0, (int) catalog().size() - 1,
+                                                       preferenceFile->getIntValue ("lastProduct", 0)) : 0);
         if (! manifest.isReadable())
             status.setText ("installed.json is damaged. Fix or delete it before installing.", dontSendNotification);
         check();
-        selfUpdate.startThread();
+        if (prefs.checkUpdates)
+            selfUpdate.startThread();
+        sendLookAndFeelChange(); // pick up the saved theme's colours
+    }
+
+    ~MainView() override
+    {
+        preferencesWindow.reset();
+        menu.setModel (nullptr);
+        preferenceFile->setValue ("lastProduct", selected);
+        preferenceFile->saveIfNeeded();
+    }
+
+    bool keyPressed (const KeyPress& key) override
+    {
+        if (key != KeyPress (',', ModifierKeys::commandModifier, 0)) return false;
+        openPreferences();
+        return true;
+    }
+
+    void lookAndFeelChanged() override
+    {
+        for (auto* box : folderBoxes) box->sendLookAndFeelChange();
+        repaint();
     }
 
     void paint (Graphics& g) override
     {
-        g.fillAll (classic::face);
+        g.fillAll (classic::pal().face);
         for (auto* c : { (Component*) &list, (Component*) &pluginView })
         {
-            g.setColour (classic::light);
+            g.setColour (classic::pal().window);
             g.fillRect (c->getBounds().expanded (2));
             classic::bevel (g, c->getBounds().expanded (2), true);
         }
         classic::bevel (g, status.getBounds(), true);
+        g.setColour (classic::pal().shadow);
+        g.fillRect (0, menu.getBottom(), getWidth(), 1);
     }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced (8);
+        auto bounds = getLocalBounds();
+        menu.setBounds (bounds.removeFromTop (21));
+        auto area = bounds.reduced (8);
         status.setBounds (area.removeFromBottom (22));
         area.removeFromBottom (6);
         auto buttons = area.removeFromBottom (25);
@@ -397,8 +436,9 @@ private:
     void paintListBoxItem (int row, Graphics& g, int w, int h, bool isSelected) override
     {
         if (row < 0 || row >= getNumRows()) return;
-        g.fillAll (isSelected ? classic::navy : classic::light);
-        g.setColour (isSelected ? classic::light : classic::dark);
+        const auto& colours = classic::pal();
+        g.fillAll (isSelected ? colours.selection : colours.window);
+        g.setColour (isSelected ? colours.selectionText : colours.text);
         g.setFont (classic::font (true));
         g.drawText (catalog()[(size_t) row].name, 6, 2, w - 8, h / 2, Justification::centredLeft);
         g.setFont (classic::font());
@@ -435,6 +475,88 @@ private:
         resized();
         repaint(); // the sunken borders move with the number of folder rows
         update();
+    }
+
+    enum { refreshCmd = 1, quitCmd, darkCmd, prefsCmd, aboutCmd, themeCmd = 100 };
+
+    StringArray getMenuBarNames() override { return { "File", "Options", "Help" }; }
+
+    PopupMenu getMenuForIndex (int index, const String&) override
+    {
+        PopupMenu m;
+        if (index == 0)
+        {
+            m.addItem (refreshCmd, "Refresh", job == nullptr);
+            m.addSeparator();
+            m.addItem (quitCmd, "Exit");
+        }
+        else if (index == 1)
+        {
+            PopupMenu themeMenu;
+            for (int i = 0; i < (int) classic::themes().size(); ++i)
+                themeMenu.addItem (themeCmd + i, classic::themes()[(size_t) i].name, true,
+                                   prefs.theme == classic::themes()[(size_t) i].id);
+            m.addItem (darkCmd, "Dark Mode", true, prefs.darkMode);
+            m.addSubMenu ("Theme", themeMenu);
+            m.addItem (prefsCmd, "Preferences...   Ctrl+,");
+        }
+        else m.addItem (aboutCmd, "About...");
+        return m;
+    }
+
+    void menuItemSelected (int command, int) override
+    {
+        auto next = prefs;
+        if (command == refreshCmd) check();
+        else if (command == quitCmd) JUCEApplication::getInstance()->systemRequestedQuit();
+        else if (command == prefsCmd) openPreferences();
+        else if (command == darkCmd) { next.darkMode = ! next.darkMode; applyPreferences (next); }
+        else if (command >= themeCmd && command < themeCmd + (int) classic::themes().size())
+        {
+            next.theme = classic::themes()[(size_t) (command - themeCmd)].id;
+            applyPreferences (next);
+        }
+        else if (command == aboutCmd)
+            AlertWindow::showAsync (MessageBoxOptions().withTitle ("About")
+                                        .withMessage ("VialLauncher " JUCE_APPLICATION_VERSION_STRING
+                                                      "\n\nInstalls and updates VialSynth, VialFX and VialFX-Bundle.\nGPLv3.")
+                                        .withButton ("OK").withAssociatedComponent (this), nullptr);
+    }
+
+    void applyPreferences (const Prefs& next)
+    {
+        const bool themeChanged = next.theme != prefs.theme || next.darkMode != prefs.darkMode;
+        prefs = next;
+        prefs.save (*preferenceFile);
+        if (! themeChanged) return;
+
+        look.applyTheme (prefs.theme, prefs.darkMode);
+        auto& desktop = Desktop::getInstance();
+        for (int i = desktop.getNumComponents(); --i >= 0;)
+        {
+            desktop.getComponent (i)->sendLookAndFeelChange();
+            desktop.getComponent (i)->repaint();
+        }
+    }
+
+    void openPreferences()
+    {
+        if (preferencesWindow != nullptr) { preferencesWindow->toFront (true); return; }
+
+        preferences::Callbacks callbacks;
+        SafePointer<MainView> safe (this);
+        callbacks.apply = [safe] (const Prefs& p) { if (safe != nullptr) safe->applyPreferences (p); };
+        callbacks.close = [safe] // later, so the window is not deleted from inside its own button
+        {
+            MessageManager::callAsync ([safe]
+            {
+                if (safe == nullptr) return;
+                safe->preferencesWindow.reset();
+                if (auto* top = safe->getTopLevelComponent()) top->toFront (true);
+                safe->grabKeyboardFocus();
+            });
+        };
+        preferencesWindow = std::make_unique<preferences::Window> (prefs, std::move (callbacks), *this);
     }
 
     const Product& product() const { return catalog()[(size_t) selected]; }
@@ -669,10 +791,16 @@ private:
     void confirmRemove()
     {
         const auto targets = checkedTargets();
+        if (! prefs.confirmUninstall) { start (targets, true); return; }
         ask ("Uninstall", "Remove the ticked plugins that VialLauncher installed? Presets and skins are kept.", "Remove",
              [this, targets] { start (targets, true); });
     }
 
+    classic::Look& look;
+    Prefs prefs;
+    std::unique_ptr<PropertiesFile> preferenceFile;
+    MenuBarComponent menu;
+    std::unique_ptr<preferences::Window> preferencesWindow;
     Manifest manifest;
     File settings;
     std::map<String, File> folders;
@@ -701,16 +829,27 @@ private:
 class Window : public DocumentWindow
 {
 public:
-    explicit Window (File releases)
-        : DocumentWindow ("VialLauncher " JUCE_APPLICATION_VERSION_STRING, classic::face, DocumentWindow::minimiseButton | DocumentWindow::closeButton)
+    Window (File releases, classic::Look& look)
+        : DocumentWindow ("VialLauncher " JUCE_APPLICATION_VERSION_STRING, classic::pal().face, DocumentWindow::minimiseButton | DocumentWindow::closeButton)
     {
         setUsingNativeTitleBar (false);
         setTitleBarHeight (22);
         setTitleBarTextCentred (false);
-        setContentOwned (new MainView (releases), true);
+        setContentOwned (new MainView (releases, look), true);
         setResizable (false, false);
         centreWithSize (getWidth(), getHeight());
         setVisible (true);
+    }
+    void lookAndFeelChanged() override
+    {
+        DocumentWindow::lookAndFeelChanged();
+        setBackgroundColour (classic::pal().face);
+    }
+    // With no control focused, keys arrive here.
+    bool keyPressed (const KeyPress& key) override
+    {
+        auto* view = getContentComponent();
+        return (view != nullptr && view->keyPressed (key)) || DocumentWindow::keyPressed (key);
     }
     BorderSize<int> getBorderThickness() override { return BorderSize<int> (3); }
     void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }
@@ -742,7 +881,7 @@ public:
             releases = File::getCurrentWorkingDirectory().getChildFile (args[i + 1].unquoted());
 
         LookAndFeel::setDefaultLookAndFeel (&look);
-        window = std::make_unique<Window> (releases);
+        window = std::make_unique<Window> (releases, look);
     }
     void shutdown() override
     {
@@ -751,7 +890,7 @@ public:
     }
 
 private:
-    classic::LookAndFeel look;
+    classic::Look look;
     std::unique_ptr<Window> window;
 };
 

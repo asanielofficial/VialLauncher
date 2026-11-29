@@ -8,7 +8,7 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 *Screenshot from the Linux build with sample version numbers.*
 
-> **Status:** version 1.1. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> **Status:** version 1.2. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
 ## Download
@@ -42,6 +42,18 @@ right-click the file and choose *Open*, or allow it in System Settings > Privacy
 
 **Uninstall** removes the ticked items that VialLauncher installed. Presets and skins are kept.
 **Refresh** asks GitHub for the latest versions again.
+
+## Themes and preferences
+
+**Options > Theme** offers Windows Classic, Luna (XP style) and Aero (7 style), and **Options > Dark Mode** switches
+any of them to dark. The themes come from [Samplite Explorer](https://github.com/asanielofficial/Samplite-Explorer).
+
+**Options > Preferences...** (Ctrl+, or Cmd+,) has:
+
+- **General:** check for a new VialLauncher at startup, reopen the last selected product, ask before uninstalling.
+- **Themes:** theme and light or dark mode, with a preview. **OK** or **Apply** puts it into effect.
+
+![Preferences, Themes tab](docs/preferences.png)
 
 ## Formats
 
@@ -81,7 +93,7 @@ removes the old copy. VialLauncher warns you first, and also if another copy exi
 
 ## Updating VialLauncher
 
-At startup it compares its version with the latest release here. If there is a newer one, it offers to open the
+At startup (unless turned off in Preferences) it compares its version with the latest release here. If there is a newer one, it offers to open the
 download page. It does not replace itself: download the new file and swap it in.
 
 ## Safety and privacy
