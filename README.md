@@ -8,7 +8,7 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 *Screenshot from the Linux build with sample version numbers.*
 
-> **Status:** version 1.2. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> **Status:** version 1.3. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
 ## Download
@@ -46,12 +46,14 @@ right-click the file and choose *Open*, or allow it in System Settings > Privacy
 ## Themes and preferences
 
 **Options > Theme** offers Windows Classic, Luna (XP style) and Aero (7 style), and **Options > Dark Mode** switches
-any of them to dark. The themes come from [Samplite Explorer](https://github.com/asanielofficial/Samplite-Explorer).
+any of them to dark. **Options > Color** recolors a theme: Default (the theme's own colors), Teal, Green, Purple, Red,
+Orange or Graphite. VialLauncher starts out green. The themes come from the `classic_look` module in
+[classic-look](classic-look), shared with [Samplite Explorer](https://github.com/asanielofficial/Samplite-Explorer).
 
 **Options > Preferences...** (Ctrl+, or Cmd+,) has:
 
 - **General:** check for a new VialLauncher at startup, reopen the last selected product, ask before uninstalling.
-- **Themes:** theme and light or dark mode, with a preview. **OK** or **Apply** puts it into effect.
+- **Themes:** theme, color and light or dark mode, with a preview. **OK** or **Apply** puts it into effect.
 
 ![Preferences, Themes tab](docs/preferences.png)
 

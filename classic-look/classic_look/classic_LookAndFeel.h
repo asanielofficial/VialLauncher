@@ -1,7 +1,5 @@
 // Themed LookAndFeel, drawn by hand so each theme matches on every OS.
-// Ported from Samplite Explorer (Source/ClassicLook.h) to JUCE 7.
 #pragma once
-#include <JuceHeader.h>
 
 namespace classic
 {
@@ -9,19 +7,52 @@ enum class Style { bevel, luna, aero };
 
 struct Palette
 {
-    const char* id;
-    const char* name;
-    Style style;
+    juce::String id, name;
+    Style style = Style::bevel;
     juce::Colour face, window, text, light, shadow, dark, edge, border,
                  selection, selectionText, title1, title2, titleText, wave,
                  buttonTop, buttonBottom, hover;
+
+    // Optional. Left unset, each follows the style and whether the palette is dark.
+    juce::Colour buttonOutline {}, hoverTop {}, hoverBottom {}, closeButton {}, titleButton {},
+                 titleGlyph {}, tooltip {}, tooltipText {}, tooltipOutline {};
 };
 
+// Calls f (tokenName, member) for every colour. The names are those used in theme files.
+template <typename PaletteType, typename F>
+void forEachColour (PaletteType& p, F&& f)
+{
+   #define CLASSIC_COLOUR(member) f (#member, p.member);
+    CLASSIC_COLOUR (face)          CLASSIC_COLOUR (window)       CLASSIC_COLOUR (text)
+    CLASSIC_COLOUR (light)         CLASSIC_COLOUR (shadow)       CLASSIC_COLOUR (dark)
+    CLASSIC_COLOUR (edge)          CLASSIC_COLOUR (border)       CLASSIC_COLOUR (selection)
+    CLASSIC_COLOUR (selectionText) CLASSIC_COLOUR (title1)       CLASSIC_COLOUR (title2)
+    CLASSIC_COLOUR (titleText)     CLASSIC_COLOUR (wave)         CLASSIC_COLOUR (buttonTop)
+    CLASSIC_COLOUR (buttonBottom)  CLASSIC_COLOUR (hover)        CLASSIC_COLOUR (buttonOutline)
+    CLASSIC_COLOUR (hoverTop)      CLASSIC_COLOUR (hoverBottom)  CLASSIC_COLOUR (closeButton)
+    CLASSIC_COLOUR (titleButton)   CLASSIC_COLOUR (titleGlyph)   CLASSIC_COLOUR (tooltip)
+    CLASSIC_COLOUR (tooltipText)   CLASSIC_COLOUR (tooltipOutline)
+   #undef CLASSIC_COLOUR
+}
+
+// Sizes and fonts shared by all themes. Set them before creating windows.
+struct Metrics
+{
+    float fontSize = 13.0f, cornerSize = 3.0f;
+    int scrollbarWidth = 16;
+    juce::String typeface; // empty: Tahoma on Windows, Geneva on macOS, else the system default
+};
+
+inline Metrics& metrics() { static Metrics m; return m; }
+
+namespace detail
+{
 // Each theme comes in a light and a dark version, in the same order.
-inline const std::vector<Palette>& themes (bool darkMode = false)
+// A deque, so references to palettes stay valid when themes are added.
+inline std::deque<Palette>& registry (bool darkMode)
 {
     using C = juce::Colour;
-    static const std::vector<Palette> light {
+    static std::deque<Palette> light {
         { "classic", "Windows Classic", Style::bevel,
           C (0xffc0c0c0), C (0xffffffff), C (0xff000000), C (0xffdfdfdf), C (0xff808080), C (0xff000000), C (0xffffffff), C (0xff808080),
           C (0xff000080), C (0xffffffff), C (0xff000080), C (0xff1084d0), C (0xffffffff),
@@ -34,7 +65,7 @@ inline const std::vector<Palette>& themes (bool darkMode = false)
           C (0xfff0f0f0), C (0xffffffff), C (0xff000000), C (0xffe8e8e8), C (0xffc8c8c8), C (0xff707070), C (0xffffffff), C (0xffabadb3),
           C (0xff3399ff), C (0xffffffff), C (0xffd6e6f7), C (0xffa9c4e0), C (0xff000000),
           C (0xff2b78c5), C (0xfff3f3f3), C (0xffd2d2d2), C (0xff3c7fb1) } };
-    static const std::vector<Palette> dark {
+    static std::deque<Palette> dark {
         { "classic", "Windows Classic", Style::bevel,
           C (0xff3c3c3c), C (0xff1e1e1e), C (0xffe4e4e4), C (0xff4a4a4a), C (0xff1a1a1a), C (0xff000000), C (0xff707070), C (0xff707070),
           C (0xff2f62b5), C (0xffffffff), C (0xff101850), C (0xff2a5a8a), C (0xffffffff),
@@ -49,6 +80,9 @@ inline const std::vector<Palette>& themes (bool darkMode = false)
           C (0xff62b0f5), C (0xff4a4e55), C (0xff33363c), C (0xff4f9fd6) } };
     return darkMode ? dark : light;
 }
+} // namespace detail
+
+inline const std::deque<Palette>& themes (bool darkMode = false) { return detail::registry (darkMode); }
 
 // Unknown ids fall back to Windows Classic.
 inline const Palette& find (const juce::String& id, bool darkMode)
@@ -58,10 +92,171 @@ inline const Palette& find (const juce::String& id, bool darkMode)
     return themes (darkMode).front();
 }
 
+inline bool contains (const juce::String& id)
+{
+    for (auto& t : themes())
+        if (id == t.id) return true;
+    return false;
+}
+
+// Adds a theme, or replaces the one with the same id. Call on the message thread,
+// then apply the user's choice again so open windows pick up the change.
+inline void addTheme (const Palette& light, Palette dark)
+{
+    jassert (light.id.isNotEmpty());
+    dark.id = light.id;
+    dark.name = light.name;
+    dark.style = light.style;
+    for (bool darkMode : { false, true })
+    {
+        auto& list = detail::registry (darkMode);
+        const auto& source = darkMode ? dark : light;
+        bool replaced = false;
+        for (auto& t : list)
+            if (t.id == source.id) { t = source; replaced = true; }
+        if (! replaced) list.push_back (source);
+    }
+}
+
 inline bool isDark (const Palette& p) { return p.face.getPerceivedBrightness() < 0.5f; }
 
-inline const Palette*& current() { static const Palette* p = &themes().front(); return p; }
-inline const Palette& pal() { return *current(); }
+// WCAG contrast ratio, from 1 (none) to 21. 4.5 is the usual minimum for text.
+inline float contrastRatio (juce::Colour a, juce::Colour b)
+{
+    auto luminance = [] (juce::Colour c)
+    {
+        auto linear = [] (float v) { return v <= 0.04045f ? v / 12.92f : std::pow ((v + 0.055f) / 1.055f, 2.4f); };
+        return 0.2126f * linear (c.getFloatRed()) + 0.7152f * linear (c.getFloatGreen())
+             + 0.0722f * linear (c.getFloatBlue());
+    };
+    const float x = luminance (a), y = luminance (b);
+    return (juce::jmax (x, y) + 0.05f) / (juce::jmin (x, y) + 0.05f);
+}
+
+// Recolours the highlights: selection, its text (black or white, whichever reads better) and wave.
+inline Palette withAccent (Palette p, juce::Colour accent)
+{
+    p.selection = accent;
+    p.selectionText = contrastRatio (accent, juce::Colours::white) >= contrastRatio (accent, juce::Colours::black)
+                          ? juce::Colours::white : juce::Colours::black;
+    p.wave = isDark (p) ? accent.brighter (0.5f) : accent;
+    return p;
+}
+
+// An optional colour if the palette sets it, otherwise the fallback.
+inline juce::Colour orElse (juce::Colour c, juce::Colour fallback) { return c == juce::Colour() ? fallback : c; }
+
+// The Color setting: recolours any theme, in either mode.
+struct ColourChoice
+{
+    juce::String id, name;
+    juce::Colour colour; // unset for "default", which keeps the theme's own colours
+};
+
+namespace detail
+{
+inline std::deque<ColourChoice>& colourRegistry()
+{
+    using C = juce::Colour;
+    static std::deque<ColourChoice> list {
+        { "default", "Default", C() },
+        { "teal",     "Teal",     C (0xff0f7c80) },
+        { "green",    "Green",    C (0xff3a7d32) },
+        { "purple",   "Purple",   C (0xff6b3fa0) },
+        { "red",      "Red",      C (0xffb03038) },
+        { "orange",   "Orange",   C (0xffb35c00) },
+        { "graphite", "Graphite", C (0xff5f6368) } };
+    return list;
+}
+} // namespace detail
+
+inline const std::deque<ColourChoice>& colourChoices() { return detail::colourRegistry(); }
+
+// Adds a colour, or replaces the one with the same id.
+inline void addColourChoice (const ColourChoice& choice)
+{
+    jassert (choice.id.isNotEmpty() && choice.id != "default");
+    if (choice.id.isEmpty() || choice.id == "default") return;
+    for (auto& c : detail::colourRegistry())
+        if (c.id == choice.id) { c = choice; return; }
+    detail::colourRegistry().push_back (choice);
+}
+
+namespace detail
+{
+// c with another hue, at the same luminance, so it is as light to the eye as before.
+inline juce::Colour withHueAtSameLuminance (juce::Colour c, float hue, float saturation)
+{
+    auto lightness = [] (juce::Colour x) { return contrastRatio (x, juce::Colours::black); };
+    const float target = lightness (c);
+    // Hues that are too dark even at full brightness give up some saturation instead.
+    const bool fade = lightness (juce::Colour (hue, saturation, 1.0f, 1.0f)) < target;
+    auto trial = [=] (float x)
+    {
+        return fade ? juce::Colour (hue, saturation * (1.0f - x), 1.0f, 1.0f) : juce::Colour (hue, saturation, x, 1.0f);
+    };
+    float low = 0.0f, high = 1.0f; // lightness rises with x either way
+    for (int i = 0; i < 16; ++i)
+    {
+        const float mid = (low + high) * 0.5f;
+        if (lightness (trial (mid)) < target) low = mid; else high = mid;
+    }
+    return trial ((low + high) * 0.5f).withAlpha (c.getFloatAlpha());
+}
+} // namespace detail
+
+// Gives the highlights, title bar and tinted edges the hue of the colour. Title bars and edges
+// keep their own lightness, so a theme keeps its character, and greys stay grey.
+inline Palette withColour (const Palette& original, juce::Colour colour)
+{
+    auto p = withAccent (original, colour);
+    const float strength = juce::jmin (1.0f, colour.getSaturation() * 2.0f); // muted for greyish colours
+    auto tint = [&] (juce::Colour c)
+    {
+        return detail::withHueAtSameLuminance (c, colour.getHue(), c.getSaturation() * strength);
+    };
+    const bool dark = isDark (original), luna = original.style == Style::luna, aero = original.style == Style::aero;
+
+    p.title1 = tint (original.title1);
+    p.title2 = tint (original.title2);
+    auto worst = [&p] (juce::Colour text) { return juce::jmin (contrastRatio (text, p.title1), contrastRatio (text, p.title2)); };
+    if (worst (p.titleText) < 3.0f)
+        p.titleText = worst (juce::Colours::white) >= worst (juce::Colours::black) ? juce::Colours::white : juce::Colours::black;
+
+    p.border = tint (original.border);
+    if (luna || aero)
+    {
+        const auto outline = luna ? juce::Colour (dark ? 0xff6d8fc2 : 0xff24518f) : original.dark;
+        p.buttonOutline = tint (orElse (original.buttonOutline, outline));
+        const auto button = juce::Colour (luna ? 0xff2f6fea : dark ? 0xff46627f : 0xffbdd3ea);
+        p.titleButton = tint (orElse (original.titleButton, button));
+    }
+    if (aero) // luna keeps its contrasting hover ring
+    {
+        p.hover = tint (original.hover);
+        p.hoverTop = tint (orElse (original.hoverTop, juce::Colour (dark ? 0xff40637f : 0xffeaf6fd)));
+        p.hoverBottom = tint (orElse (original.hoverBottom, juce::Colour (dark ? 0xff27465f : 0xffa7d9f5)));
+    }
+    return p;
+}
+
+// The palette for all three settings. Unknown ids fall back to "classic" and "default".
+inline Palette makePalette (const juce::String& theme, bool darkMode, const juce::String& colour = "default")
+{
+    const auto& base = find (theme, darkMode);
+    for (auto& c : colourChoices())
+        if (c.id == colour && c.colour != juce::Colour())
+            return withColour (base, c.colour);
+    return base;
+}
+
+namespace detail
+{
+inline Palette& currentPalette() { static Palette p = themes().front(); return p; }
+inline juce::String& currentColour() { static juce::String id { "default" }; return id; }
+}
+
+inline const Palette& pal() { return detail::currentPalette(); }
 
 // A field or panel edge: 3D in the classic themes, a thin border in the others.
 inline void bevel (juce::Graphics& g, juce::Rectangle<int> r, bool sunken, const Palette& p = pal())
@@ -98,7 +293,11 @@ inline void raised (juce::Graphics& g, juce::Rectangle<int> r, bool down, bool o
     const auto area = r.toFloat().reduced (0.5f);
     auto top = down ? p.buttonBottom.darker (0.08f) : p.buttonTop;
     auto bottom = down ? p.buttonTop.darker (0.08f) : p.buttonBottom;
-    if (p.style == Style::aero && over) { top = juce::Colour (isDark (p) ? 0xff40637f : 0xffeaf6fd); bottom = juce::Colour (isDark (p) ? 0xff27465f : 0xffa7d9f5); }
+    if (p.style == Style::aero && over)
+    {
+        top = orElse (p.hoverTop, juce::Colour (isDark (p) ? 0xff40637f : 0xffeaf6fd));
+        bottom = orElse (p.hoverBottom, juce::Colour (isDark (p) ? 0xff27465f : 0xffa7d9f5));
+    }
     juce::ColourGradient fill (top, 0.0f, area.getY(), bottom, 0.0f, area.getBottom(), false);
     if (p.style == Style::aero) // the two-tone glass split
     {
@@ -106,19 +305,37 @@ inline void raised (juce::Graphics& g, juce::Rectangle<int> r, bool down, bool o
         fill.addColour (0.52, bottom.brighter (0.05f));
     }
     g.setGradientFill (fill);
-    g.fillRoundedRectangle (area, 3.0f);
+    const float corner = metrics().cornerSize;
+    g.fillRoundedRectangle (area, corner);
     if (over && p.style == Style::luna)
     {
         g.setColour (p.hover);
-        g.drawRoundedRectangle (area.reduced (1.5f), 2.0f, 1.5f);
+        g.drawRoundedRectangle (area.reduced (1.5f), juce::jmax (0.0f, corner - 1.0f), 1.5f);
     }
-    g.setColour (p.style == Style::luna ? juce::Colour (isDark (p) ? 0xff6d8fc2 : 0xff24518f) : over ? p.hover : p.dark);
-    g.drawRoundedRectangle (area, 3.0f, 1.0f);
+    const auto outline = p.style == Style::luna ? juce::Colour (isDark (p) ? 0xff6d8fc2 : 0xff24518f) : p.dark;
+    g.setColour (p.style == Style::aero && over ? p.hover : orElse (p.buttonOutline, outline));
+    g.drawRoundedRectangle (area, corner, 1.0f);
 }
 
 inline juce::Font font (bool bold = false)
 {
-    return juce::Font (13.0f, bold ? juce::Font::bold : juce::Font::plain);
+    const int style = bold ? juce::Font::bold : juce::Font::plain;
+   #if JUCE_MAJOR_VERSION >= 8
+    juce::Font f (juce::FontOptions (metrics().fontSize, style));
+   #else
+    juce::Font f (metrics().fontSize, style);
+   #endif
+    if (metrics().typeface.isNotEmpty()) f.setTypefaceName (metrics().typeface);
+    return f;
+}
+
+inline int textWidth (const juce::Font& f, const juce::String& text)
+{
+   #if JUCE_VERSION >= 0x080002
+    return juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, text));
+   #else
+    return juce::roundToInt (f.getStringWidthFloat (text));
+   #endif
 }
 
 class Look : public juce::LookAndFeel_V2
@@ -126,18 +343,24 @@ class Look : public juce::LookAndFeel_V2
 public:
     Look()
     {
-       #if JUCE_WINDOWS
-        setDefaultSansSerifTypefaceName ("Tahoma");
-       #elif JUCE_MAC
-        setDefaultSansSerifTypefaceName ("Geneva");
-       #endif
-        applyTheme (pal().id, isDark (pal()));
+        if (metrics().typeface.isNotEmpty())
+            setDefaultSansSerifTypefaceName (metrics().typeface);
+        else
+        {
+           #if JUCE_WINDOWS
+            setDefaultSansSerifTypefaceName ("Tahoma");
+           #elif JUCE_MAC
+            setDefaultSansSerifTypefaceName ("Geneva");
+           #endif
+        }
+        applyTheme (pal().id, isDark (pal()), detail::currentColour());
     }
 
     // Switches palette. Call sendLookAndFeelChange() on open windows afterwards.
-    void applyTheme (const juce::String& id, bool darkMode)
+    void applyTheme (const juce::String& id, bool darkMode, const juce::String& colour = "default")
     {
-        current() = &find (id, darkMode);
+        detail::currentPalette() = makePalette (id, darkMode, colour);
+        detail::currentColour() = juce::String (colour);
         const auto& p = pal();
         using namespace juce;
         setColour (ResizableWindow::backgroundColourId, p.face);
@@ -150,6 +373,8 @@ public:
         setColour (ListBox::backgroundColourId, p.window);
         setColour (ListBox::textColourId, p.text);
         setColour (ListBox::outlineColourId, Colours::transparentBlack);
+        setColour (TreeView::backgroundColourId, p.window);
+        setColour (TreeView::linesColourId, p.border); // visible on dark too
         setColour (TextEditor::backgroundColourId, p.window);
         setColour (TextEditor::textColourId, p.text);
         setColour (TextEditor::highlightColourId, p.selection);
@@ -167,9 +392,9 @@ public:
         setColour (AlertWindow::textColourId, p.text);
         setColour (TabbedComponent::backgroundColourId, p.face);
         setColour (TabbedComponent::outlineColourId, Colours::transparentBlack);
-        setColour (TooltipWindow::backgroundColourId, isDark (p) ? p.window : Colour (0xffffffe1));
-        setColour (TooltipWindow::textColourId, p.text);
-        setColour (TooltipWindow::outlineColourId, isDark (p) ? p.border : Colours::black);
+        setColour (TooltipWindow::backgroundColourId, orElse (p.tooltip, isDark (p) ? p.window : Colour (0xffffffe1)));
+        setColour (TooltipWindow::textColourId, orElse (p.tooltipText, p.text));
+        setColour (TooltipWindow::outlineColourId, orElse (p.tooltipOutline, isDark (p) ? p.border : Colours::black));
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down) override
@@ -239,6 +464,24 @@ public:
         bevel (g, { 0, 0, w, h }, false);
     }
 
+    // Folder tree: dotted-era +/- boxes with connecting lines.
+    bool areLinesDrawnForTreeView (juce::TreeView&) override { return true; }
+    int getTreeViewIndentSize (juce::TreeView&) override { return 18; }
+
+    void drawTreeviewPlusMinusBox (juce::Graphics& g, const juce::Rectangle<float>& area, juce::Colour,
+                                   bool isOpen, bool) override
+    {
+        const juce::Rectangle<int> box (juce::roundToInt (area.getCentreX()) - 4,
+                                        juce::roundToInt (area.getCentreY()) - 4, 9, 9);
+        g.setColour (pal().window);
+        g.fillRect (box);
+        g.setColour (pal().border);
+        g.drawRect (box);
+        g.setColour (pal().text);
+        g.fillRect (box.getX() + 2, box.getY() + 4, 5, 1);
+        if (! isOpen) g.fillRect (box.getX() + 4, box.getY() + 2, 1, 5);
+    }
+
     // Dialog boxes: grey face, raised edge, navy caption.
     void drawAlertBox (juce::Graphics& g, juce::AlertWindow& window, const juce::Rectangle<int>& textArea,
                        juce::TextLayout& layout) override
@@ -274,10 +517,10 @@ public:
         }
     }
 
-    int getDefaultScrollbarWidth() override { return 16; }
+    int getDefaultScrollbarWidth() override { return metrics().scrollbarWidth; }
     int getMinimumScrollbarThumbSize (juce::ScrollBar&) override { return 16; }
     bool areScrollbarButtonsVisible() override { return true; }
-    int getScrollbarButtonSize (juce::ScrollBar&) override { return 16; }
+    int getScrollbarButtonSize (juce::ScrollBar&) override { return metrics().scrollbarWidth; }
 
     void drawScrollbarButton (juce::Graphics& g, juce::ScrollBar&, int w, int h, int direction,
                               bool, bool, bool down) override
@@ -304,6 +547,47 @@ public:
     }
 
     juce::ImageEffectFilter* getScrollbarEffect() override { return nullptr; }
+
+    void drawTableHeaderBackground (juce::Graphics& g, juce::TableHeaderComponent& h) override
+    {
+        g.fillAll (pal().face);
+        bevel (g, h.getLocalBounds(), false);
+    }
+
+    void drawTableHeaderColumn (juce::Graphics& g, juce::TableHeaderComponent&, const juce::String& name, int,
+                                int w, int h, bool, bool down, int flags) override
+    {
+        g.setColour (pal().face);
+        g.fillRect (0, 0, w, h);
+        raised (g, { 0, 0, w, h }, down, false);
+        g.setColour (pal().text);
+        g.setFont (font());
+        g.drawText (name, 6, 0, w - 20, h, juce::Justification::centredLeft);
+        const bool up = (flags & juce::TableHeaderComponent::sortedForwards) != 0;
+        if (up || (flags & juce::TableHeaderComponent::sortedBackwards) != 0)
+        {
+            juce::Path p;
+            const float cx = (float) w - 10.0f, cy = (float) h * 0.5f, s = up ? 1.0f : -1.0f;
+            p.addTriangle (cx - 4, cy + 2 * s, cx + 4, cy + 2 * s, cx, cy - 3 * s);
+            g.setColour (pal().text.withAlpha (0.55f));
+            g.fillPath (p);
+        }
+    }
+
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
+                           juce::Slider::SliderStyle, juce::Slider&) override
+    {
+        const juce::Rectangle<int> track (x, y + h / 2 - 3, w, 6);
+        g.setColour (pal().window);
+        g.fillRect (track);
+        bevel (g, track, true);
+        g.setColour (pal().selection); // filled up to the thumb
+        g.fillRect (track.reduced (1, 2).withRight ((int) pos));
+        const juce::Rectangle<int> thumb ((int) pos - 5, y + h / 2 - 10, 11, 20);
+        raised (g, thumb, false, false);
+    }
+
+    int getSliderThumbRadius (juce::Slider&) override { return 6; }
 
     void drawMenuBarBackground (juce::Graphics& g, int, int, bool, juce::MenuBarComponent&) override { g.fillAll (pal().face); }
     juce::Font getMenuBarFont (juce::MenuBarComponent&, int, const juce::String&) override { return font(); }
@@ -355,18 +639,18 @@ public:
             else
             {
                 const bool close = type == juce::DocumentWindow::closeButton;
-                auto base = close ? juce::Colour (p.style == Style::luna ? 0xffe0603c : 0xffc75050)
-                                  : juce::Colour (p.style == Style::luna ? 0xff2f6fea : isDark (p) ? 0xff46627f : 0xffbdd3ea);
+                auto base = close ? orElse (p.closeButton, juce::Colour (p.style == Style::luna ? 0xffe0603c : 0xffc75050))
+                                  : orElse (p.titleButton, juce::Colour (p.style == Style::luna ? 0xff2f6fea : isDark (p) ? 0xff46627f : 0xffbdd3ea));
                 if (over) base = base.brighter (0.2f);
                 if (down) base = base.darker (0.2f);
                 g.setGradientFill (juce::ColourGradient::vertical (base.brighter (0.25f), (float) r.getY(),
                                                                    base, (float) r.getBottom()));
-                g.fillRoundedRectangle (r.toFloat(), 3.0f);
+                g.fillRoundedRectangle (r.toFloat(), metrics().cornerSize);
                 g.setColour (juce::Colours::white.withAlpha (0.8f));
-                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3.0f, 1.0f);
+                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), metrics().cornerSize, 1.0f);
                 glyph = close || p.style == Style::luna || isDark (p) ? juce::Colours::white : juce::Colours::black;
             }
-            g.setColour (glyph);
+            g.setColour (orElse (p.titleGlyph, glyph));
             const int x = r.getCentreX() - 4, y = r.getCentreY() - 4;
             if (type == juce::DocumentWindow::minimiseButton) g.fillRect (x, y + 6, 6, 2);
             else if (type == juce::DocumentWindow::maximiseButton) { g.drawRect (x, y, 9, 8); g.fillRect (x, y, 9, 2); }
@@ -382,7 +666,7 @@ public:
     // Tabs, as used by the Preferences window.
     int getTabButtonBestWidth (juce::TabBarButton& b, int) override
     {
-        return juce::roundToInt (font().getStringWidthFloat (b.getButtonText())) + 22;
+        return textWidth (font(), b.getButtonText()) + 22;
     }
 
     int getTabButtonOverlap (int) override { return 0; }

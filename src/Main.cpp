@@ -1,5 +1,4 @@
 #include "Core.h"
-#include "ClassicLook.h"
 #include "Preferences.h"
 #include "Elevate.h"
 
@@ -279,7 +278,7 @@ public:
         options.applicationName = "settings";
         preferenceFile = std::make_unique<PropertiesFile> (dataFolder().getChildFile ("settings.xml"), options);
         prefs.load (*preferenceFile);
-        look.applyTheme (prefs.theme, prefs.darkMode);
+        look.applyTheme (prefs.appearance.theme, prefs.appearance.darkMode, prefs.appearance.colour);
 
         menu.setModel (this);
         addAndMakeVisible (menu);
@@ -477,7 +476,7 @@ private:
         update();
     }
 
-    enum { refreshCmd = 1, quitCmd, darkCmd, prefsCmd, aboutCmd, themeCmd = 100 };
+    enum { refreshCmd = 1, quitCmd, darkCmd, prefsCmd, aboutCmd, themeCmd = 100, colourCmd = 200 };
 
     StringArray getMenuBarNames() override { return { "File", "Options", "Help" }; }
 
@@ -492,12 +491,7 @@ private:
         }
         else if (index == 1)
         {
-            PopupMenu themeMenu;
-            for (int i = 0; i < (int) classic::themes().size(); ++i)
-                themeMenu.addItem (themeCmd + i, classic::themes()[(size_t) i].name, true,
-                                   prefs.theme == classic::themes()[(size_t) i].id);
-            m.addItem (darkCmd, "Dark Mode", true, prefs.darkMode);
-            m.addSubMenu ("Theme", themeMenu);
+            classic::addMenuItems (m, prefs.appearance, darkCmd, themeCmd, colourCmd);
             m.addItem (prefsCmd, "Preferences...   Ctrl+,");
         }
         else m.addItem (aboutCmd, "About...");
@@ -510,33 +504,21 @@ private:
         if (command == refreshCmd) check();
         else if (command == quitCmd) JUCEApplication::getInstance()->systemRequestedQuit();
         else if (command == prefsCmd) openPreferences();
-        else if (command == darkCmd) { next.darkMode = ! next.darkMode; applyPreferences (next); }
-        else if (command >= themeCmd && command < themeCmd + (int) classic::themes().size())
-        {
-            next.theme = classic::themes()[(size_t) (command - themeCmd)].id;
-            applyPreferences (next);
-        }
         else if (command == aboutCmd)
             AlertWindow::showAsync (MessageBoxOptions().withTitle ("About")
                                         .withMessage ("VialLauncher " JUCE_APPLICATION_VERSION_STRING
                                                       "\n\nInstalls and updates VialSynth, VialFX and VialFX-Bundle.\nGPLv3.")
                                         .withButton ("OK").withAssociatedComponent (this), nullptr);
+        else if (classic::handleMenuCommand (command, next.appearance, darkCmd, themeCmd, colourCmd))
+            applyPreferences (next);
     }
 
     void applyPreferences (const Prefs& next)
     {
-        const bool themeChanged = next.theme != prefs.theme || next.darkMode != prefs.darkMode;
+        const bool themeChanged = next.appearance != prefs.appearance;
         prefs = next;
         prefs.save (*preferenceFile);
-        if (! themeChanged) return;
-
-        look.applyTheme (prefs.theme, prefs.darkMode);
-        auto& desktop = Desktop::getInstance();
-        for (int i = desktop.getNumComponents(); --i >= 0;)
-        {
-            desktop.getComponent (i)->sendLookAndFeelChange();
-            desktop.getComponent (i)->repaint();
-        }
+        if (themeChanged) classic::apply (look, prefs.appearance);
     }
 
     void openPreferences()

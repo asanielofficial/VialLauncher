@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "themes": [
+    {
+      "id": "plum",
+      "name": "Plum",
+      "base": "aero",
+      "accent": "#7b2d8e",
+      "light": { "face": "#f4eef6", "title1": "#ead9ef", "title2": "#cfaed8" },
+      "dark": { "face": "#2f2833", "title1": "#5c3f66", "title2": "#2e1f33" }
+    }
+  ]
+}
