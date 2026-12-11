@@ -45,7 +45,7 @@ right-click the file and choose *Open*, or allow it in System Settings > Privacy
 
 ## Themes and preferences
 
-**Options > Theme** offers Windows Classic, Luna (XP style) and Aero (7 style), and **Options > Dark Mode** switches
+**Options > Theme** offers Bevel (Windows classic), Gel and Glass, and **Options > Dark Mode** switches
 any of them to dark. **Options > Color** recolors a theme: Default (the theme's own colors), Teal, Green, Purple, Red,
 Orange or Graphite. VialLauncher starts out green. The themes come from the `classic_look` module in
 [classic-look](classic-look), shared with [Samplite Explorer](https://github.com/asanielofficial/Samplite-Explorer).

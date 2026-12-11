@@ -22,10 +22,8 @@ public:
         g.setColour (p->face);
         g.fillRect (r);
         auto title = r.removeFromTop (22);
-        g.setGradientFill (p->style == Style::bevel
-                               ? juce::ColourGradient::horizontal (p->title1, 0.0f, p->title2, (float) getWidth())
-                               : juce::ColourGradient::vertical (p->title1, 0.0f, p->title2, 22.0f));
-        g.fillRect (title);
+        paintWindowOverlay (g, r, *p);
+        paintCaption (g, title, *p, true);
         g.setFont (font (true));
         g.setColour (p->titleText);
         g.drawText ("Sample window", title.reduced (6, 0), juce::Justification::centredLeft);

@@ -15,7 +15,7 @@ else()
 endif()
 
 # Themes shared with Samplite Explorer.
-add_subdirectory(classic-look)
+add_subdirectory(classic-look/juce)
 
 function(vial_common target)
   juce_generate_juce_header(${target})

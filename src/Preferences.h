@@ -5,7 +5,7 @@
 struct Prefs
 {
     bool checkUpdates = true, rememberProduct = true, confirmUninstall = true;
-    classic::ThemeChoice appearance { "classic", false, "green" }; // VialLauncher starts out green
+    classic::ThemeChoice appearance { "bevel", false, "green" }; // VialLauncher starts out green
 
     void load (juce::PropertiesFile& f)
     {

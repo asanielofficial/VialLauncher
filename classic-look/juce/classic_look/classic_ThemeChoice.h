@@ -5,7 +5,7 @@ namespace classic
 {
 struct ThemeChoice
 {
-    juce::String theme { "classic" };
+    juce::String theme { "bevel" };
     bool darkMode = false;
     juce::String colour { "default" };
 

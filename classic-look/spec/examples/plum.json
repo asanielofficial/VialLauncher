@@ -4,8 +4,9 @@
     {
       "id": "plum",
       "name": "Plum",
-      "base": "aero",
+      "base": "glass",
       "accent": "#7b2d8e",
+      "effects": { "gloss": 0.55, "windowSheen": 0.3 },
       "light": { "face": "#f4eef6", "title1": "#ead9ef", "title2": "#cfaed8" },
       "dark": { "face": "#2f2833", "title1": "#5c3f66", "title2": "#2e1f33" }
     }

@@ -3,7 +3,23 @@
 
 namespace classic
 {
-enum class Style { bevel, luna, aero };
+enum class Style { bevel, gel, glass };
+
+// The gradients and overlays that give a style its look. A negative value means "use the style's default",
+// so a theme can change one effect and keep the rest. Strengths run from 0 to 1; radii are in pixels.
+struct Effects
+{
+    float radius = -1.0f, titleRadius = -1.0f, gloss = -1.0f, innerHighlight = -1.0f,
+          glow = -1.0f, titleSheen = -1.0f, windowSheen = -1.0f, windowGradient = -1.0f;
+};
+
+template <typename EffectsType, typename F>
+void forEachEffect (EffectsType& e, F&& f)
+{
+    f ("radius", e.radius);           f ("titleRadius", e.titleRadius); f ("gloss", e.gloss);
+    f ("innerHighlight", e.innerHighlight); f ("glow", e.glow);         f ("titleSheen", e.titleSheen);
+    f ("windowSheen", e.windowSheen); f ("windowGradient", e.windowGradient);
+}
 
 struct Palette
 {
@@ -16,6 +32,8 @@ struct Palette
     // Optional. Left unset, each follows the style and whether the palette is dark.
     juce::Colour buttonOutline {}, hoverTop {}, hoverBottom {}, closeButton {}, titleButton {},
                  titleGlyph {}, tooltip {}, tooltipText {}, tooltipOutline {};
+
+    Effects fx {}; // Optional: the gradients and overlays; see Effects
 };
 
 // Calls f (tokenName, member) for every colour. The names are those used in theme files.
@@ -40,10 +58,26 @@ struct Metrics
 {
     float fontSize = 13.0f, cornerSize = 3.0f;
     int scrollbarWidth = 16;
-    juce::String typeface; // empty: Tahoma on Windows, Geneva on macOS, else the system default
+    juce::String typeface; // empty: the system default sans-serif
 };
 
 inline Metrics& metrics() { static Metrics m; return m; }
+
+// The effects a palette uses: its own where set, else its style's. Keep in step with "effects" in spec/themes.json.
+inline Effects effectsOf (const Palette& p)
+{
+    static const Effects defaults[3] = {
+        { 0.0f, 0.0f, 0.0f,  0.0f,  0.0f, 0.0f,  0.0f,  0.0f  },   // bevel
+        { 3.0f, 7.0f, 0.28f, 0.55f, 0.6f, 0.18f, 0.0f,  0.03f },   // gel
+        { 3.0f, 6.0f, 0.45f, 0.7f,  0.8f, 0.4f,  0.22f, 0.06f } }; // glass
+    auto result = defaults[(int) p.style];
+    float* target[8]; int n = 0;
+    forEachEffect (result, [&] (const char*, float& value) { target[n++] = &value; });
+    auto own = p.fx;
+    n = 0;
+    forEachEffect (own, [&] (const char*, float& mine) { if (mine >= 0.0f) *target[n] = mine; ++n; });
+    return result;
+}
 
 namespace detail
 {
@@ -53,28 +87,28 @@ inline std::deque<Palette>& registry (bool darkMode)
 {
     using C = juce::Colour;
     static std::deque<Palette> light {
-        { "classic", "Windows Classic", Style::bevel,
+        { "bevel", "Bevel", Style::bevel,
           C (0xffc0c0c0), C (0xffffffff), C (0xff000000), C (0xffdfdfdf), C (0xff808080), C (0xff000000), C (0xffffffff), C (0xff808080),
           C (0xff000080), C (0xffffffff), C (0xff000080), C (0xff1084d0), C (0xffffffff),
           C (0xff000080), C (0xffc0c0c0), C (0xffc0c0c0), C (0xffc0c0c0) },
-        { "luna", "Luna (XP style)", Style::luna,
+        { "gel", "Gel", Style::gel,
           C (0xffece9d8), C (0xffffffff), C (0xff000000), C (0xfff6f5ee), C (0xffaca899), C (0xff716f64), C (0xffffffff), C (0xff7f9db9),
           C (0xff316ac5), C (0xffffffff), C (0xff3a93ff), C (0xff0053e1), C (0xffffffff),
           C (0xff316ac5), C (0xffffffff), C (0xffe3e1d4), C (0xfff8b331) },
-        { "aero", "Aero (7 style)", Style::aero,
+        { "glass", "Glass", Style::glass,
           C (0xfff0f0f0), C (0xffffffff), C (0xff000000), C (0xffe8e8e8), C (0xffc8c8c8), C (0xff707070), C (0xffffffff), C (0xffabadb3),
           C (0xff3399ff), C (0xffffffff), C (0xffd6e6f7), C (0xffa9c4e0), C (0xff000000),
           C (0xff2b78c5), C (0xfff3f3f3), C (0xffd2d2d2), C (0xff3c7fb1) } };
     static std::deque<Palette> dark {
-        { "classic", "Windows Classic", Style::bevel,
+        { "bevel", "Bevel", Style::bevel,
           C (0xff3c3c3c), C (0xff1e1e1e), C (0xffe4e4e4), C (0xff4a4a4a), C (0xff1a1a1a), C (0xff000000), C (0xff707070), C (0xff707070),
           C (0xff2f62b5), C (0xffffffff), C (0xff101850), C (0xff2a5a8a), C (0xffffffff),
           C (0xff6fb3ff), C (0xff3c3c3c), C (0xff3c3c3c), C (0xff3c3c3c) },
-        { "luna", "Luna (XP style)", Style::luna,
+        { "gel", "Gel", Style::gel,
           C (0xff37352e), C (0xff1f1e1a), C (0xffece9dc), C (0xff45433a), C (0xff1a1916), C (0xff8a8674), C (0xff5c594d), C (0xff5d7391),
           C (0xff316ac5), C (0xffffffff), C (0xff2468c4), C (0xff0a2f78), C (0xffffffff),
           C (0xff6ea8ff), C (0xff56534a), C (0xff3c3a33), C (0xffc98f24) },
-        { "aero", "Aero (7 style)", Style::aero,
+        { "glass", "Glass", Style::glass,
           C (0xff2d2f33), C (0xff1b1d20), C (0xffe6e9ee), C (0xff3a3d42), C (0xff141517), C (0xff7a808a), C (0xff50545b), C (0xff4d525a),
           C (0xff2f7fd1), C (0xffffffff), C (0xff45596e), C (0xff232f3d), C (0xffffffff),
           C (0xff62b0f5), C (0xff4a4e55), C (0xff33363c), C (0xff4f9fd6) } };
@@ -84,16 +118,27 @@ inline std::deque<Palette>& registry (bool darkMode)
 
 inline const std::deque<Palette>& themes (bool darkMode = false) { return detail::registry (darkMode); }
 
-// Unknown ids fall back to Windows Classic.
-inline const Palette& find (const juce::String& id, bool darkMode)
+// Ids from earlier versions still work: classic is bevel, luna is gel, aero is glass.
+inline juce::String canonicalId (const juce::String& id)
 {
+    if (id == "classic") return "bevel";
+    if (id == "luna")    return "gel";
+    if (id == "aero")    return "glass";
+    return id;
+}
+
+// Unknown ids fall back to Bevel.
+inline const Palette& find (const juce::String& rawId, bool darkMode)
+{
+    const auto id = canonicalId (rawId);
     for (auto& t : themes (darkMode))
         if (id == t.id) return t;
     return themes (darkMode).front();
 }
 
-inline bool contains (const juce::String& id)
+inline bool contains (const juce::String& rawId)
 {
+    const auto id = canonicalId (rawId);
     for (auto& t : themes())
         if (id == t.id) return true;
     return false;
@@ -215,7 +260,7 @@ inline Palette withColour (const Palette& original, juce::Colour colour)
     {
         return detail::withHueAtSameLuminance (c, colour.getHue(), c.getSaturation() * strength);
     };
-    const bool dark = isDark (original), luna = original.style == Style::luna, aero = original.style == Style::aero;
+    const bool dark = isDark (original), gel = original.style == Style::gel, glass = original.style == Style::glass;
 
     p.title1 = tint (original.title1);
     p.title2 = tint (original.title2);
@@ -224,14 +269,14 @@ inline Palette withColour (const Palette& original, juce::Colour colour)
         p.titleText = worst (juce::Colours::white) >= worst (juce::Colours::black) ? juce::Colours::white : juce::Colours::black;
 
     p.border = tint (original.border);
-    if (luna || aero)
+    if (gel || glass)
     {
-        const auto outline = luna ? juce::Colour (dark ? 0xff6d8fc2 : 0xff24518f) : original.dark;
+        const auto outline = gel ? juce::Colour (dark ? 0xff6d8fc2 : 0xff24518f) : original.dark;
         p.buttonOutline = tint (orElse (original.buttonOutline, outline));
-        const auto button = juce::Colour (luna ? 0xff2f6fea : dark ? 0xff46627f : 0xffbdd3ea);
+        const auto button = juce::Colour (gel ? 0xff2f6fea : dark ? 0xff46627f : 0xffbdd3ea);
         p.titleButton = tint (orElse (original.titleButton, button));
     }
-    if (aero) // luna keeps its contrasting hover ring
+    if (glass) // gel keeps its contrasting hover ring
     {
         p.hover = tint (original.hover);
         p.hoverTop = tint (orElse (original.hoverTop, juce::Colour (dark ? 0xff40637f : 0xffeaf6fd)));
@@ -240,7 +285,7 @@ inline Palette withColour (const Palette& original, juce::Colour colour)
     return p;
 }
 
-// The palette for all three settings. Unknown ids fall back to "classic" and "default".
+// The palette for all three settings. Unknown ids fall back to "bevel" and "default".
 inline Palette makePalette (const juce::String& theme, bool darkMode, const juce::String& colour = "default")
 {
     const auto& base = find (theme, darkMode);
@@ -293,28 +338,81 @@ inline void raised (juce::Graphics& g, juce::Rectangle<int> r, bool down, bool o
     const auto area = r.toFloat().reduced (0.5f);
     auto top = down ? p.buttonBottom.darker (0.08f) : p.buttonTop;
     auto bottom = down ? p.buttonTop.darker (0.08f) : p.buttonBottom;
-    if (p.style == Style::aero && over)
+    if (p.style == Style::glass && over)
     {
         top = orElse (p.hoverTop, juce::Colour (isDark (p) ? 0xff40637f : 0xffeaf6fd));
         bottom = orElse (p.hoverBottom, juce::Colour (isDark (p) ? 0xff27465f : 0xffa7d9f5));
     }
     juce::ColourGradient fill (top, 0.0f, area.getY(), bottom, 0.0f, area.getBottom(), false);
-    if (p.style == Style::aero) // the two-tone glass split
+    if (p.style == Style::glass) // the two-tone glass split
     {
         fill.addColour (0.48, top.darker (0.03f));
         fill.addColour (0.52, bottom.brighter (0.05f));
     }
     g.setGradientFill (fill);
-    const float corner = metrics().cornerSize;
+    const auto fx = effectsOf (p);
+    const float dim = isDark (p) ? 0.5f : 1.0f;
+    const float corner = metrics().cornerSize * fx.radius / 3.0f;
     g.fillRoundedRectangle (area, corner);
-    if (over && p.style == Style::luna)
+    {
+        // Gloss: the upper half is lighter, softly for gel and with a hard edge for glass.
+        juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (area.getSmallestIntegerContainer());
+        const auto gloss = area.withHeight (area.getHeight() * (p.style == Style::glass ? 0.5f : 0.55f));
+        const auto sheen = juce::Colours::white.withAlpha (fx.gloss * dim * (down ? 0.3f : 1.0f));
+        if (p.style == Style::glass) { g.setColour (sheen); g.fillRoundedRectangle (gloss.withBottom (gloss.getBottom()), corner); }
+        else
+        {
+            g.setGradientFill (juce::ColourGradient (sheen, 0.0f, gloss.getY(), sheen.withAlpha (0.0f), 0.0f, gloss.getBottom(), false));
+            g.fillRect (gloss);
+        }
+        // Inner highlight: a one-pixel light line just inside the top edge.
+        if (! down)
+        {
+            g.setColour (juce::Colours::white.withAlpha (fx.innerHighlight * dim));
+            g.fillRect (area.getX() + corner * 0.5f, area.getY() + 1.0f, area.getWidth() - corner, 1.0f);
+        }
+    }
+    if (over && fx.glow > 0.0f)
+    {
+        // Hover glow: soft rings fading outwards from the edge.
+        for (int i = 3; i >= 1; --i)
+        {
+            g.setColour (p.hover.withAlpha (fx.glow * 0.18f / (float) i));
+            g.drawRoundedRectangle (area.expanded ((float) i * 0.5f), corner + (float) i * 0.5f, 1.0f);
+        }
+    }
+    if (over && p.style == Style::gel)
     {
         g.setColour (p.hover);
         g.drawRoundedRectangle (area.reduced (1.5f), juce::jmax (0.0f, corner - 1.0f), 1.5f);
     }
-    const auto outline = p.style == Style::luna ? juce::Colour (isDark (p) ? 0xff6d8fc2 : 0xff24518f) : p.dark;
-    g.setColour (p.style == Style::aero && over ? p.hover : orElse (p.buttonOutline, outline));
+    const auto outline = p.style == Style::gel ? juce::Colour (isDark (p) ? 0xff6d8fc2 : 0xff24518f) : p.dark;
+    g.setColour (p.style == Style::glass && over ? p.hover : orElse (p.buttonOutline, outline));
     g.drawRoundedRectangle (area, corner, 1.0f);
+}
+
+// Paints the window-body overlay: a light-to-face gradient from the top and, where the style has one, a diagonal
+// reflection. Call it from a window or panel's paint(), after filling the background with the palette's face colour.
+inline void paintWindowOverlay (juce::Graphics& g, juce::Rectangle<int> r, const Palette& p = pal())
+{
+    const auto fx = effectsOf (p);
+    if (r.isEmpty()) return;
+    if (fx.windowGradient > 0.0f)
+    {
+        g.setGradientFill (juce::ColourGradient (p.face.interpolatedWith (juce::Colours::white, fx.windowGradient), 0.0f, (float) r.getY(),
+                                                 p.face, 0.0f, (float) r.getY() + 0.6f * (float) r.getHeight(), false));
+        g.fillRect (r);
+    }
+    if (fx.windowSheen > 0.0f)
+    {
+        const auto strength = fx.windowSheen * (isDark (p) ? 0.5f : 1.0f);
+        const auto start = r.getTopLeft().toFloat();
+        const auto end = start + juce::Point<float> (0.38f * (float) r.getWidth(), 0.38f * (float) r.getWidth());
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (strength), start,
+                                                 juce::Colours::white.withAlpha (0.0f), end, false));
+        g.fillRect (r);
+    }
 }
 
 inline juce::Font font (bool bold = false)
@@ -338,6 +436,54 @@ inline int textWidth (const juce::Font& f, const juce::String& text)
    #endif
 }
 
+// Paints a caption bar: the shaded fill, then the style's gloss, reflections and highlight.
+inline void paintCaption (juce::Graphics& g, juce::Rectangle<int> bounds, const Palette& p, bool active)
+{
+    juce::Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (bounds);
+    g.setOrigin (bounds.getPosition());
+    const int w = bounds.getWidth(), h = bounds.getHeight();
+    const auto first = active ? p.title1 : p.title1.withSaturation (p.title1.getSaturation() * 0.3f);
+    const auto second = active ? p.title2 : p.title2.withSaturation (p.title2.getSaturation() * 0.3f);
+    // Classic captions fade left to right; the later styles shade top to bottom.
+    g.setGradientFill (p.style == Style::bevel ? juce::ColourGradient::horizontal (first, 0.0f, second, (float) w)
+                                               : juce::ColourGradient::vertical (first, 0.0f, second, (float) h));
+    g.fillRect (0, 0, w, h);
+    const auto fx = effectsOf (p);
+    if (p.style != Style::bevel)
+    {
+        const float dim = isDark (p) ? 0.5f : 1.0f;
+        // Gloss: a lighter upper half, with a hard edge for glass and a soft fade for gel.
+        if (p.style == Style::glass)
+        {
+            g.setColour (juce::Colours::white.withAlpha (fx.gloss * dim));
+            g.fillRect (0, 0, w, h / 2);
+        }
+        else
+        {
+            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (fx.titleSheen * dim), 0.0f, 0.0f,
+                                                     juce::Colours::white.withAlpha (0.0f), 0.0f, (float) h * 0.45f, false));
+            g.fillRect (0, 0, w, h);
+        }
+        // Two soft diagonal reflections across the caption (glass).
+        if (fx.titleSheen > 0.0f && p.style == Style::glass)
+            for (auto [centre, scale] : { std::pair { 0.30f, 1.0f }, std::pair { 0.70f, 0.6f } })
+            {
+                const float x = centre * (float) w, spread = 0.13f * (float) w;
+                juce::Path streak;
+                streak.addQuadrilateral (x - spread, (float) h, x - spread + 0.1f * (float) h, 0.0f,
+                                         x + spread + 0.1f * (float) h, 0.0f, x + spread, (float) h);
+                const auto peak = juce::Colours::white.withAlpha (fx.titleSheen * scale * dim * 0.7f);
+                juce::ColourGradient fade (peak.withAlpha (0.0f), x - spread, 0.0f, peak.withAlpha (0.0f), x + spread, 0.0f, false);
+                fade.addColour (0.5, peak); // brightest down the middle, so the reflection has no hard sides
+                g.setGradientFill (fade);
+                g.fillPath (streak);
+            }
+        g.setColour (juce::Colours::white.withAlpha (fx.innerHighlight * dim));
+        g.fillRect (0, 0, w, 1);
+    }
+}
+
 class Look : public juce::LookAndFeel_V2
 {
 public:
@@ -345,14 +491,6 @@ public:
     {
         if (metrics().typeface.isNotEmpty())
             setDefaultSansSerifTypefaceName (metrics().typeface);
-        else
-        {
-           #if JUCE_WINDOWS
-            setDefaultSansSerifTypefaceName ("Tahoma");
-           #elif JUCE_MAC
-            setDefaultSansSerifTypefaceName ("Geneva");
-           #endif
-        }
         applyTheme (pal().id, isDark (pal()), detail::currentColour());
     }
 
@@ -488,7 +626,7 @@ public:
     {
         g.fillAll (pal().face);
         bevel (g, window.getLocalBounds(), false);
-        g.setColour (pal().style == Style::aero ? pal().title2 : pal().title1);
+        g.setColour (pal().style == Style::glass ? pal().title2 : pal().title1);
         g.fillRect (3, 3, window.getWidth() - 6, 5);
         layout.draw (g, textArea.toFloat());
     }
@@ -610,18 +748,7 @@ public:
                                      int, int, const juce::Image*, bool) override
     {
         const auto& p = pal();
-        const bool active = window.isActiveWindow();
-        const auto first = active ? p.title1 : p.title1.withSaturation (p.title1.getSaturation() * 0.3f);
-        const auto second = active ? p.title2 : p.title2.withSaturation (p.title2.getSaturation() * 0.3f);
-        // Classic captions fade left to right; the later styles shade top to bottom.
-        g.setGradientFill (p.style == Style::bevel ? juce::ColourGradient::horizontal (first, 0.0f, second, (float) w)
-                                                   : juce::ColourGradient::vertical (first, 0.0f, second, (float) h));
-        g.fillRect (0, 0, w, h);
-        if (p.style == Style::aero)
-        {
-            g.setColour (juce::Colours::white.withAlpha (isDark (p) ? 0.08f : 0.35f));
-            g.fillRect (0, 0, w, h / 2);
-        }
+        paintCaption (g, { 0, 0, w, h }, p, window.isActiveWindow());
         g.setColour (p.titleText);
         g.setFont (font (true));
         g.drawText (window.getName(), 6, 0, w - 70, h, juce::Justification::centredLeft);
@@ -639,8 +766,8 @@ public:
             else
             {
                 const bool close = type == juce::DocumentWindow::closeButton;
-                auto base = close ? orElse (p.closeButton, juce::Colour (p.style == Style::luna ? 0xffe0603c : 0xffc75050))
-                                  : orElse (p.titleButton, juce::Colour (p.style == Style::luna ? 0xff2f6fea : isDark (p) ? 0xff46627f : 0xffbdd3ea));
+                auto base = close ? orElse (p.closeButton, juce::Colour (p.style == Style::gel ? 0xffe0603c : 0xffc75050))
+                                  : orElse (p.titleButton, juce::Colour (p.style == Style::gel ? 0xff2f6fea : isDark (p) ? 0xff46627f : 0xffbdd3ea));
                 if (over) base = base.brighter (0.2f);
                 if (down) base = base.darker (0.2f);
                 g.setGradientFill (juce::ColourGradient::vertical (base.brighter (0.25f), (float) r.getY(),
@@ -648,7 +775,7 @@ public:
                 g.fillRoundedRectangle (r.toFloat(), metrics().cornerSize);
                 g.setColour (juce::Colours::white.withAlpha (0.8f));
                 g.drawRoundedRectangle (r.toFloat().reduced (0.5f), metrics().cornerSize, 1.0f);
-                glyph = close || p.style == Style::luna || isDark (p) ? juce::Colours::white : juce::Colours::black;
+                glyph = close || p.style == Style::gel || isDark (p) ? juce::Colours::white : juce::Colours::black;
             }
             g.setColour (orElse (p.titleGlyph, glyph));
             const int x = r.getCentreX() - 4, y = r.getCentreY() - 4;
@@ -685,7 +812,7 @@ public:
         g.fillRect (r.getRight() - 1, r.getY() + 1, 1, r.getHeight() - 1);
         if (p.style != Style::bevel && (front || over))
         {
-            g.setColour (p.style == Style::luna ? p.hover : p.selection);
+            g.setColour (p.style == Style::gel ? p.hover : p.selection);
             g.fillRect (r.getX() + 1, r.getY() + 1, r.getWidth() - 2, 2);
         }
         g.setColour (p.text);
