@@ -37,6 +37,28 @@ int main()
     CHECK (! parseRelease ("{\"message\":\"Not Found\"}", r, error) && error == "Not Found");
     CHECK (! parseRelease ("<html>", r, error));
 
+    // Release lists: stable newest first, the nightly last, drafts ignored
+    std::vector<Release> list;
+    CHECK (parseReleases (R"([
+        {"tag_name":"nightly","prerelease":true,"published_at":"2026-12-10T01:02:03Z","assets":[
+            {"name":"VialSynth-nightly-20261210-abc1234-windows-vst3.zip","size":1},
+            {"name":"VialFX-Bundle-1.4.1-windows.zip","size":2},
+            {"name":"VialFX-Bundle-1.4.1-linux.tar.gz","size":3}]},
+        {"tag_name":"v1.3","prerelease":false,"assets":[]},
+        {"tag_name":"v1.10","prerelease":false,"assets":[]},
+        {"tag_name":"v1.9","draft":true,"assets":[]},
+        {"tag_name":"v1.2","prerelease":false,"assets":[]}])", list, error));
+    CHECK (list.size() == 4);
+    CHECK (list[0].version == "1.10" && list[1].version == "1.3" && list[2].version == "1.2");
+    CHECK (list[3].nightly && list[3].version == "nightly-2026-12-10");
+    CHECK (findAsset (list[3], synth, Os::windows, "vst3")->name == "VialSynth-nightly-20261210-abc1234-windows-vst3.zip");
+    CHECK (findAsset (list[3], synth, Os::windows, "clap") == nullptr);
+    CHECK (findAsset (list[3], bundle, Os::windows, "vst3")->name == "VialFX-Bundle-1.4.1-windows.zip");
+    CHECK (findAsset (list[3], bundle, Os::linux_, "vst3")->name == "VialFX-Bundle-1.4.1-linux.tar.gz");
+    CHECK (findAsset (list[3], fx, Os::windows, "vst3") == nullptr);
+    CHECK (parseReleases (R"({"tag_name":"v1.2","assets":[]})", list, error) && list.size() == 1);
+    CHECK (! parseReleases ("[]", list, error));
+
     Release f { "1.5", { { "VialFX-1.5-macos-au.zip", {}, {}, 0 } } };
     CHECK (findAsset (f, fx, Os::mac, "component") != nullptr);
     CHECK (findAsset (f, fx, Os::mac, "vst3") == nullptr);

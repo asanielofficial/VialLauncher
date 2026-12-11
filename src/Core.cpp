@@ -69,6 +69,9 @@ bool parseRelease (const String& json, Release& out, String& error)
 
     out = {};
     out.version = root["tag_name"].toString().trimCharactersAtStart ("vV");
+    out.nightly = static_cast<bool> (root["prerelease"]) || root["tag_name"].toString() == "nightly";
+    if (out.nightly && out.version.isNotEmpty())
+        out.version = "nightly-" + root["published_at"].toString().substring (0, 10);
     if (out.version.isEmpty())
     {
         error = root["message"].toString();
@@ -87,9 +90,62 @@ bool parseRelease (const String& json, Release& out, String& error)
     return true;
 }
 
+bool parseReleases (const String& json, std::vector<Release>& out, String& error)
+{
+    var root;
+    if (JSON::parse (json, root).failed()) { error = "GitHub sent an unreadable reply."; return false; }
+
+    out.clear();
+    if (auto* list = root.getArray())   // (isObject() is also true for an array)
+    {
+        for (auto& item : *list)
+            if (! static_cast<bool> (item["draft"]) && ! item["tag_name"].toString().isEmpty())
+            {
+                Release r;
+                String ignored;
+                if (parseRelease (JSON::toString (item), r, ignored)) out.push_back (r);
+            }
+    }
+    else
+    {
+        Release one;
+        if (! parseRelease (json, one, error)) return false;
+        out.push_back (one);
+    }
+
+    std::stable_sort (out.begin(), out.end(), [] (const Release& a, const Release& b)
+    {
+        if (a.nightly != b.nightly) return b.nightly;          // nightly last
+        return ! a.nightly && isNewerVersion (a.version, b.version);
+    });
+    // One nightly is enough: it is replaced in place on every build.
+    bool seen = false;
+    out.erase (std::remove_if (out.begin(), out.end(), [&seen] (const Release& r)
+               { const bool drop = r.nightly && seen; seen = seen || r.nightly; return drop; }), out.end());
+    if (out.empty()) { error = "No release found."; return false; }
+    return true;
+}
+
+// Nightly builds are named differently from stable ones (see the products' Nightly release workflows):
+// "VialSynth-nightly-<date>-<commit>-<os>-<format>.zip" and, for the bundle, "VialFX-Bundle-<version>-<os>.zip".
+static const Asset* findNightlyAsset (const Release& release, const Product& product, const String& osName,
+                                      Os os, const String& format)
+{
+    const bool bundle = product.id == "bundle";
+    const auto prefix = bundle ? product.name + "-" : product.name + "-nightly-";
+    const auto suffix = bundle ? "-" + osName + (os == Os::linux_ ? ".tar.gz" : ".zip")
+                               : "-" + osName + "-" + (format == "component" ? String ("au") : format) + ".zip";
+    for (auto& asset : release.assets)
+        if (asset.name.startsWith (prefix) && asset.name.endsWith (suffix)
+              && ! (bundle && asset.name.containsIgnoreCase ("setup")))
+            return &asset;
+    return nullptr;
+}
+
 const Asset* findAsset (const Release& release, const Product& product, Os os, const String& format)
 {
     const String osName = os == Os::windows ? "windows" : os == Os::mac ? "macos" : "linux";
+    if (release.nightly) return findNightlyAsset (release, product, osName, os, format);
     const auto stem = product.name + "-" + release.version + "-" + osName;
 
     // The bundle ships one archive per OS with every format in it; the others ship one per format.
@@ -400,6 +456,19 @@ static std::unique_ptr<InputStream> open (const String& url, int& status)
                                             .withConnectionTimeoutMs (15000)
                                             .withNumRedirectsToFollow (5)
                                             .withStatusCode (&status));
+}
+
+Result fetchReleases (const String& repo, std::vector<Release>& out)
+{
+    int status = 0;
+    auto stream = open ("https://api.github.com/repos/asanielofficial/" + repo + "/releases?per_page=100", status);
+    if (stream == nullptr) return Result::fail ("Cannot reach GitHub.");
+    if (status == 403 || status == 429) return Result::fail ("GitHub refused the request (possibly the hourly limit).");
+    if (status == 404) return Result::fail ("No release found.");
+    if (status != 200) return Result::fail ("GitHub returned error " + String (status) + ".");
+
+    String error;
+    return parseReleases (stream->readEntireStreamAsString(), out, error) ? Result::ok() : Result::fail (error);
 }
 
 Result fetchLatestRelease (const String& repo, Release& out)

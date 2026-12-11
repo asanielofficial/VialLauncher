@@ -8,7 +8,7 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 *Screenshot from the Linux build with sample version numbers.*
 
-> **Status:** version 1.3. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> **Status:** version 1.4. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
 ## Download
@@ -34,14 +34,22 @@ right-click the file and choose *Open*, or allow it in System Settings > Privacy
 
 ## Using it
 
-1. Pick a product on the left.
-2. Tick the formats you want. Only VST3 is ticked to begin with.
+1. Pick a product on the left, or **Everything** to work on all of them at once.
+2. Tick the formats you want. Only VST3 is ticked to begin with. **Select all** ticks every format and plugin; **Select none** clears them.
 3. For VialFX-Bundle, tick the plugins you want.
-4. Press **Install** (it reads **Update** if something ticked is already installed).
-5. Rescan plugins in your DAW.
+4. Choose a **Version** if you do not want the latest stable one (see below).
+5. Press **Install**. The button reads **Update**, **Downgrade** or **Reinstall** when something ticked is already installed.
+6. Rescan plugins in your DAW.
 
 **Uninstall** removes the ticked items that VialLauncher installed. Presets and skins are kept.
 **Refresh** asks GitHub for the latest versions again.
+
+**Versions.** The Version drop-down lists the latest stable release, the nightly build (if the product has one) and every
+older release, so you can go back to an older version: choosing one installs it over the current copy. For
+**Everything** the choices are the latest stable release of each product, or the nightly build of each product that has one
+(the others keep their latest stable release). Nightly builds are unsigned test builds made from the newest `main` commit; they
+may be unstable, and VialLauncher says so before installing one. The installed version is shown next to each plugin
+(a nightly shows as `nightly-` and its date).
 
 ## Themes and preferences
 

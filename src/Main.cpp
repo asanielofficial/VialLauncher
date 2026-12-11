@@ -19,6 +19,8 @@ static File dataFolder()
 }
 
 struct Target { String plugin, format; File path, old; }; // old: where it is now, if it has to move
+// What to do for one product: the release to take it from (unused when removing) and the items.
+struct Batch { Product product; Release release; std::vector<Target> targets; };
 
 static const char* const doneMarker = "viallauncher-done:";
 
@@ -56,9 +58,8 @@ static int applyAsAdmin (const std::vector<FileOp>& ops, const File& temp)
 class InstallJob : public Thread
 {
 public:
-    InstallJob (Product p, Release r, std::vector<Target> t, bool removing, Manifest& m)
-        : Thread ("install"), product (std::move (p)), release (std::move (r)), targets (std::move (t)),
-          remove (removing), manifest (m) {}
+    InstallJob (std::vector<Batch> b, bool removing, Manifest& m)
+        : Thread ("install"), batches (std::move (b)), remove (removing), manifest (m) {}
     ~InstallJob() override { stopThread (30000); }
 
     std::function<void (String, double)> onProgress;
@@ -75,7 +76,7 @@ public:
     }
 
 private:
-    struct Step { FileOp op; Target target; int dependsOn = -1; bool done = false; };
+    struct Step { FileOp op; Target target; int dependsOn = -1; bool done = false; String productId, version; };
 
     void report (const String& text, double value)
     {
@@ -89,9 +90,10 @@ private:
         std::vector<Step> steps;
         if (remove)
         {
-            for (auto& t : targets)
-                if (const auto* item = manifest.find (product.id, t.plugin, t.format))
-                    steps.push_back ({ { {}, item->path, {} }, t });
+            for (auto& b : batches)
+                for (auto& t : b.targets)
+                    if (const auto* item = manifest.find (b.product.id, t.plugin, t.format))
+                        steps.push_back ({ { {}, item->path, {} }, t, -1, false, b.product.id, {} });
         }
         else
         {
@@ -107,43 +109,49 @@ private:
     // Downloads and unpacks everything before anything on disk is changed.
     Result prepare (const File& temp, std::vector<Step>& steps)
     {
-        std::map<String, File> unpacked; // asset name -> folder, so shared archives download once
+        std::map<String, File> unpacked; // product and asset name -> folder, so shared archives download once
 
-        for (auto& target : targets)
-        {
-            const auto* asset = findAsset (release, product, currentOs(), target.format);
-            if (asset == nullptr)
-                return Result::fail ("This release has no " + formatLabel (target.format) + " download for this system.");
-
-            if (unpacked.count (asset->name) == 0)
+        for (auto& batch : batches)
+            for (auto& target : batch.targets)
             {
-                const auto archive = temp.getChildFile (File::createLegalFileName (asset->name));
-                int last = -1;
-                auto result = download (*asset, product, archive, [&] (double v)
+                const auto& product = batch.product;
+                const auto* asset = findAsset (batch.release, product, currentOs(), target.format);
+                if (asset == nullptr)
+                    return Result::fail (product.name + " " + batch.release.version + " has no " + formatLabel (target.format)
+                                         + " download for this system.");
+
+                const auto key = product.id + "/" + asset->name;
+                if (unpacked.count (key) == 0)
                 {
-                    const int percent = (int) (v * 100.0);
-                    if (percent != last) { last = percent; report ("Downloading " + asset->name, v); }
-                    return ! threadShouldExit();
-                });
-                if (result.failed()) return result;
+                    const auto number = String ((int) unpacked.size());
+                    const auto archive = temp.getChildFile (number + "-" + File::createLegalFileName (asset->name));
+                    int last = -1;
+                    auto result = download (*asset, product, archive, [&] (double v)
+                    {
+                        const int percent = (int) (v * 100.0);
+                        if (percent != last) { last = percent; report ("Downloading " + asset->name, v); }
+                        return ! threadShouldExit();
+                    });
+                    if (result.failed()) return result;
 
-                report ("Unpacking " + asset->name, -1.0);
-                const auto folder = temp.getChildFile ("unpacked" + String ((int) unpacked.size()));
-                result = extractArchive (archive, folder);
-                if (result.failed()) return result;
-                unpacked[asset->name] = folder;
+                    report ("Unpacking " + asset->name, -1.0);
+                    const auto folder = temp.getChildFile ("unpacked" + number);
+                    result = extractArchive (archive, folder);
+                    if (result.failed()) return result;
+                    unpacked[key] = folder;
+                }
+
+                if (threadShouldExit()) return Result::fail ("Cancelled.");
+
+                const auto name = itemFileName (target.plugin, target.format, currentOs());
+                const auto source = findItem (unpacked[key], name);
+                if (source == File()) return Result::fail (name + " is not in the download.");
+
+                steps.push_back ({ { source, target.path, {} }, target, -1, false, product.id, batch.release.version });
+                if (target.old != File() && target.old != target.path && target.old.exists())
+                    steps.push_back ({ { {}, target.old, target.path }, target, (int) steps.size() - 1, false,
+                                       product.id, batch.release.version });
             }
-
-            if (threadShouldExit()) return Result::fail ("Cancelled.");
-
-            const auto name = itemFileName (target.plugin, target.format, currentOs());
-            const auto source = findItem (unpacked[asset->name], name);
-            if (source == File()) return Result::fail (name + " is not in the download.");
-
-            steps.push_back ({ { source, target.path, {} }, target });
-            if (target.old != File() && target.old != target.path && target.old.exists())
-                steps.push_back ({ { {}, target.old, target.path }, target, (int) steps.size() - 1 });
-        }
         return Result::ok();
     }
 
@@ -198,15 +206,13 @@ private:
         const auto& t = step.target;
         bool saved = true;
         if (step.op.source != File())
-            saved = manifest.put ({ product.id, t.plugin, t.format, release.version, step.op.target });
+            saved = manifest.put ({ step.productId, t.plugin, t.format, step.version, step.op.target });
         else if (remove)
-            saved = manifest.remove (product.id, t.plugin, t.format);
+            saved = manifest.remove (step.productId, t.plugin, t.format);
         return saved ? Result::ok() : Result::fail ("Files changed, but the install record could not be saved.");
     }
 
-    Product product;
-    Release release;
-    std::vector<Target> targets;
+    std::vector<Batch> batches;
     bool remove;
     Manifest& manifest; // the UI does not touch it while a job runs
 };
@@ -217,23 +223,23 @@ public:
     explicit CheckJob (File f) : Thread ("check"), localFolder (std::move (f)) {}
     ~CheckJob() override { stopThread (60000); }
 
-    std::function<void (int, Release, String)> onResult;
+    std::function<void (int, std::vector<Release>, String)> onResult;
 
     void run() override
     {
         for (int i = 0; i < (int) catalog().size() && ! threadShouldExit(); ++i)
         {
             const auto& product = catalog()[(size_t) i];
-            Release release;
+            std::vector<Release> releases;
             String error;
             if (localFolder != File())   // --releases <folder>: offline testing
-                parseRelease (localFolder.getChildFile (product.repo + ".json").loadFileAsString(), release, error);
+                parseReleases (localFolder.getChildFile (product.repo + ".json").loadFileAsString(), releases, error);
             else
             {
-                const auto result = fetchLatestRelease (product.repo, release);
+                const auto result = fetchReleases (product.repo, releases);
                 if (result.failed()) error = result.getErrorMessage();
             }
-            MessageManager::callAsync ([f = onResult, i, release, error] { f (i, release, error); });
+            MessageManager::callAsync ([f = onResult, i, releases, error] { f (i, releases, error); });
         }
     }
     File localFolder;
@@ -289,12 +295,15 @@ public:
         list.getViewport()->setScrollBarThickness (16);
         addAndMakeVisible (list);
 
-        for (auto* l : { &title, &info, &formatsLabel, &pluginsLabel, &status })
+        for (auto* l : { &title, &info, &versionLabel, &formatsLabel, &pluginsLabel, &status })
         {
             l->setFont (classic::font (l == &title));
             l->setMinimumHorizontalScale (1.0f);
             addAndMakeVisible (l);
         }
+        versionLabel.setText ("Version:", dontSendNotification);
+        addAndMakeVisible (versionBox);
+        versionBox.onChange = [this] { versionChoice = versionBox.getSelectedId(); update(); };
         formatsLabel.setText ("Formats:", dontSendNotification);
         pluginsLabel.setText ("Plugins:", dontSendNotification);
 
@@ -309,8 +318,8 @@ public:
         progressBar.setPercentageDisplay (false);
         progressBar.setVisible (false);
 
-        selectAll.onClick    = [this] { for (auto* t : pluginToggles) t->setToggleState (true, dontSendNotification); update(); };
-        selectNone.onClick   = [this] { for (auto* t : pluginToggles) t->setToggleState (false, dontSendNotification); update(); };
+        selectAll.onClick    = [this] { tickAll (true); };
+        selectNone.onClick   = [this] { tickAll (false); };
         refresh.onClick      = [this] { check(); };
         installButton.onClick = [this] { confirmInstall(); };
         removeButton.onClick  = [this] { confirmRemove(); };
@@ -323,14 +332,18 @@ public:
 
         releaseList.resize (catalog().size());
         errors.resize (catalog().size());
-        checker.onResult = [safe = SafePointer<MainView> (this)] (int i, Release r, String e)
+        checker.onResult = [safe = SafePointer<MainView> (this)] (int i, std::vector<Release> r, String e)
         {
             if (safe == nullptr) return;
-            safe->releaseList[(size_t) i] = r;
+            safe->releaseList[(size_t) i] = std::move (r);
             safe->errors[(size_t) i] = e;
             safe->list.updateContent();
             safe->list.repaint();
-            if (i == safe->selected) safe->update();
+            if (i == safe->selected || safe->everything())
+            {
+                if (safe->job == nullptr) safe->fillVersionBox();
+                safe->update();
+            }
         };
 
         selfUpdate.onNewer = [safe = SafePointer<MainView> (this)] (String version)
@@ -338,8 +351,8 @@ public:
             if (safe != nullptr) safe->offerUpdate (version);
         };
 
-        setSize (660, 582);
-        list.selectRow (prefs.rememberProduct ? jlimit (0, (int) catalog().size() - 1,
+        setSize (660, 612);
+        list.selectRow (prefs.rememberProduct ? jlimit (0, (int) catalog().size(),
                                                        preferenceFile->getIntValue ("lastProduct", 0)) : 0);
         if (! manifest.isReadable())
             status.setText ("installed.json is damaged. Fix or delete it before installing.", dontSendNotification);
@@ -404,7 +417,10 @@ public:
         area.removeFromLeft (10);
         title.setBounds (area.removeFromTop (20));
         info.setBounds (area.removeFromTop (20));
-        auto row = area.removeFromTop (24);
+        auto row = area.removeFromTop (28);
+        versionLabel.setBounds (row.removeFromLeft (70));
+        versionBox.setBounds (row.removeFromLeft (300).reduced (0, 2));
+        row = area.removeFromTop (24);
         formatsLabel.setBounds (row.removeFromLeft (70));
         for (auto* t : formatToggles) t->setBounds (row.removeFromLeft (72));
         row = area.removeFromTop (26);
@@ -430,7 +446,7 @@ public:
     }
 
 private:
-    int getNumRows() override { return (int) catalog().size(); }
+    int getNumRows() override { return (int) catalog().size() + 1; }
 
     void paintListBoxItem (int row, Graphics& g, int w, int h, bool isSelected) override
     {
@@ -439,21 +455,26 @@ private:
         g.fillAll (isSelected ? colours.selection : colours.window);
         g.setColour (isSelected ? colours.selectionText : colours.text);
         g.setFont (classic::font (true));
-        g.drawText (catalog()[(size_t) row].name, 6, 2, w - 8, h / 2, Justification::centredLeft);
+        g.drawText (row == (int) catalog().size() ? String ("Everything") : catalog()[(size_t) row].name,
+                    6, 2, w - 8, h / 2, Justification::centredLeft);
         g.setFont (classic::font());
-        const auto version = releaseList[(size_t) row].version;
-        g.drawText (version.isNotEmpty() ? "Latest: " + version : errors[(size_t) row].isNotEmpty() ? "Unavailable" : "Checking...",
-                    6, h / 2 - 1, w - 8, h / 2, Justification::centredLeft);
+        String line = "All products and formats";
+        if (row < (int) catalog().size())
+        {
+            const auto* latest = stableLatest (row);
+            line = latest != nullptr ? "Latest: " + latest->version : errors[(size_t) row].isNotEmpty() ? "Unavailable" : "Checking...";
+        }
+        g.drawText (line, 6, h / 2 - 1, w - 8, h / 2, Justification::centredLeft);
     }
 
     void selectedRowsChanged (int row) override
     {
         if (row < 0 || job != nullptr) return;
         selected = row;
-        const auto& p = product();
+        versionChoice = latestId;
 
         formatToggles.clear();
-        for (auto& f : p.formats (currentOs()))
+        for (auto& f : shownFormats())
         {
             auto* t = formatToggles.add (new ToggleButton (formatLabel (f)));
             t->setComponentID (f);
@@ -463,14 +484,17 @@ private:
         }
         buildFolderBoxes();
         pluginToggles.clear();
-        for (auto& name : p.plugins)
-        {
-            auto* t = pluginToggles.add (new ToggleButton (name));
-            t->setComponentID (name);
-            t->setToggleState (true, dontSendNotification);
-            t->onClick = [this] { update(); };
-            pluginPanel.addAndMakeVisible (t);
-        }
+        for (auto index : shownProducts())
+            for (auto& name : catalog()[(size_t) index].plugins)
+            {
+                const auto& owner = catalog()[(size_t) index];
+                auto* t = pluginToggles.add (new ToggleButton (everything() && name != owner.name ? owner.name + ": " + name : name));
+                t->setComponentID (owner.id + "|" + name);
+                t->setToggleState (true, dontSendNotification);
+                t->onClick = [this] { update(); };
+                pluginPanel.addAndMakeVisible (t);
+            }
+        fillVersionBox();
         resized();
         repaint(); // the sunken borders move with the number of folder rows
         update();
@@ -541,7 +565,88 @@ private:
         preferencesWindow = std::make_unique<preferences::Window> (prefs, std::move (callbacks), *this);
     }
 
-    const Product& product() const { return catalog()[(size_t) selected]; }
+    // The last row of the list stands for every product at once.
+    bool everything() const { return selected == (int) catalog().size(); }
+
+    std::vector<int> shownProducts() const
+    {
+        std::vector<int> result;
+        if (everything()) for (int i = 0; i < (int) catalog().size(); ++i) result.push_back (i);
+        else              result.push_back (selected);
+        return result;
+    }
+
+    StringArray shownFormats() const
+    {
+        StringArray all;
+        for (auto i : shownProducts())
+            all.addArray (catalog()[(size_t) i].formats (currentOs()));
+        StringArray result;
+        for (auto& f : StringArray { "vst3", "clap", "component", "lv2", "standalone" })
+            if (all.contains (f)) result.add (f);
+        return result;
+    }
+
+    const Release* stableLatest (int p) const
+    {
+        for (auto& r : releaseList[(size_t) p]) if (! r.nightly) return &r;
+        return nullptr;
+    }
+
+    const Release* nightlyOf (int p) const
+    {
+        for (auto& r : releaseList[(size_t) p]) if (r.nightly) return &r;
+        return nullptr;
+    }
+
+    enum { latestId = 1, nightlyId = 2, olderId = 10 }; // older releases: olderId + position in the list
+
+    // The release to use for a product. In "Everything" a product with no nightly falls back to its latest stable one.
+    const Release* releaseFor (int p, int choice, bool* fellBack = nullptr) const
+    {
+        if (choice >= olderId)
+        {
+            const auto index = (size_t) (choice - olderId);
+            return index < releaseList[(size_t) p].size() ? &releaseList[(size_t) p][index] : nullptr;
+        }
+        if (choice == nightlyId)
+        {
+            if (auto* n = nightlyOf (p)) return n;
+            if (fellBack != nullptr) *fellBack = true;
+        }
+        return stableLatest (p);
+    }
+
+    void fillVersionBox()
+    {
+        versionBox.clear (dontSendNotification);
+        if (everything())
+        {
+            versionBox.addItem ("Latest stable of each", latestId);
+            versionBox.addItem ("Nightly builds (where available) - unstable", nightlyId);
+        }
+        else
+        {
+            const auto& versions = releaseList[(size_t) selected];
+            const auto* latest = stableLatest (selected);
+            versionBox.addItem (latest != nullptr ? "Latest stable (" + latest->version + ")" : String ("Latest stable"), latestId);
+            if (auto* nightly = nightlyOf (selected))
+                versionBox.addItem ("Nightly build, " + nightly->version.fromFirstOccurrenceOf ("-", false, false) + " - unstable", nightlyId);
+            if (latest != nullptr)
+                for (size_t i = 0; i < versions.size(); ++i)
+                    if (! versions[i].nightly && &versions[i] != latest)
+                        versionBox.addItem (versions[i].version, olderId + (int) i);
+        }
+        if (versionBox.indexOfItemId (versionChoice) < 0) versionChoice = latestId;
+        versionBox.setSelectedId (versionChoice, dontSendNotification);
+    }
+
+    void tickAll (bool on)
+    {
+        for (auto* t : formatToggles) t->setToggleState (on, dontSendNotification);
+        for (auto* t : pluginToggles) t->setToggleState (on, dontSendNotification);
+        update();
+    }
 
     File folderFor (const String& format) const
     {
@@ -555,7 +660,7 @@ private:
     {
         folderBoxes.clear();
         folderLabels.clear();
-        for (auto& format : product().formats (currentOs()))
+        for (auto& format : shownFormats())
         {
             auto* label = folderLabels.add (new Label ({}, formatLabel (format) + ":"));
             label->setFont (classic::font());
@@ -623,18 +728,35 @@ private:
         update();
     }
 
-    std::vector<Target> checkedTargets() const
+    // What the ticked boxes ask for, by product. Releases are filled in only when installing.
+    std::vector<Batch> checkedBatches (bool installing, StringArray* fallbacks = nullptr) const
     {
-        std::vector<Target> result;
-        for (auto* f : formatToggles)
-            for (auto* p : pluginToggles)
-                if (f->getToggleState() && p->getToggleState())
+        std::vector<Batch> result;
+        for (auto index : shownProducts())
+        {
+            const auto& product = catalog()[(size_t) index];
+            Batch batch { product, {}, {} };
+            if (installing)
+            {
+                bool fellBack = false;
+                if (auto* r = releaseFor (index, versionChoice, &fellBack)) batch.release = *r;
+                if (fellBack && fallbacks != nullptr) fallbacks->add (product.name);
+            }
+            for (auto* f : formatToggles)
+                for (auto* pl : pluginToggles)
                 {
-                    const auto format = f->getComponentID(), plugin = p->getComponentID();
-                    const auto* item = manifest.find (product().id, plugin, format);
-                    result.push_back ({ plugin, format, folderFor (format).getChildFile (itemFileName (plugin, format, currentOs())),
-                                        item != nullptr ? item->path : File() });
+                    const auto format = f->getComponentID();
+                    const auto id = pl->getComponentID();
+                    if (! f->getToggleState() || ! pl->getToggleState() || ! id.startsWith (product.id + "|")
+                          || ! product.formats (currentOs()).contains (format))
+                        continue;
+                    const auto plugin = id.fromFirstOccurrenceOf ("|", false, false);
+                    const auto* item = manifest.find (product.id, plugin, format);
+                    batch.targets.push_back ({ plugin, format, folderFor (format).getChildFile (itemFileName (plugin, format, currentOs())),
+                                               item != nullptr ? item->path : File() });
                 }
+            if (! batch.targets.empty()) result.push_back (std::move (batch));
+        }
         return result;
     }
 
@@ -642,21 +764,28 @@ private:
     {
         if (job != nullptr) return; // the install thread owns the manifest
 
-        const auto& release = releaseList[(size_t) selected];
-        title.setText (product().name, dontSendNotification);
-        info.setText (release.version.isNotEmpty() ? "Latest release: " + release.version
-                      : errors[(size_t) selected].isNotEmpty() ? errors[(size_t) selected] : "Checking GitHub...",
-                      dontSendNotification);
+        title.setText (everything() ? String ("Everything") : catalog()[(size_t) selected].name, dontSendNotification);
+        if (everything())
+            info.setText ("Installs the ticked formats of every plugin below.", dontSendNotification);
+        else if (const auto* chosen = releaseFor (selected, versionChoice))
+            info.setText (chosen->nightly ? "Nightly build from " + chosen->version.fromFirstOccurrenceOf ("-", false, false)
+                                                + " (unsigned test build)"
+                                          : "Release " + chosen->version, dontSendNotification);
+        else
+            info.setText (errors[(size_t) selected].isNotEmpty() ? errors[(size_t) selected] : "Checking GitHub...", dontSendNotification);
 
-        for (int i = 0; i < pluginToggles.size(); ++i)
+        for (auto* t : pluginToggles)
         {
-            const auto name = product().plugins[i];
+            const auto id = t->getComponentID();
+            const auto productId = id.upToFirstOccurrenceOf ("|", false, false);
+            const auto name = id.fromFirstOccurrenceOf ("|", false, false);
             StringArray have;
-            for (auto& f : product().formats (currentOs()))
-                if (const auto* item = manifest.find (product().id, name, f))
+            for (auto& f : StringArray { "vst3", "clap", "component", "lv2", "standalone" })
+                if (const auto* item = manifest.find (productId, name, f))
                     if (item->path.exists())
                         have.add (formatLabel (f) + " " + item->version);
-            pluginToggles[i]->setButtonText (have.isEmpty() ? name : name + "   [installed: " + have.joinIntoString (", ") + "]");
+            auto label = t->getButtonText().upToFirstOccurrenceOf ("   [installed", false, false);
+            t->setButtonText (have.isEmpty() ? label : label + "   [installed: " + have.joinIntoString (", ") + "]");
         }
 
         for (auto* box : folderBoxes)
@@ -664,21 +793,31 @@ private:
                 if (f->getComponentID() == box->getComponentID())
                     box->setEnabled (f->getToggleState());
 
-        const auto targets = checkedTargets();
-        bool anyInstalled = false;
-        for (auto& t : targets)
-            anyInstalled = anyInstalled || manifest.find (product().id, t.plugin, t.format) != nullptr;
+        const auto batches = checkedBatches (true);
+        bool anyInstalled = false, ready = ! batches.empty(), newer = false, older = false;
+        for (auto& b : batches)
+        {
+            ready = ready && b.release.version.isNotEmpty();
+            for (auto& t : b.targets)
+                if (const auto* item = manifest.find (b.product.id, t.plugin, t.format))
+                {
+                    anyInstalled = true;
+                    if (item->version == b.release.version || b.release.nightly || item->version.startsWith ("nightly")) continue;
+                    (isNewerVersion (b.release.version, item->version) ? newer : older) = true;
+                }
+        }
 
         const bool idle = job == nullptr && manifest.isReadable();
-        installButton.setEnabled (idle && ! targets.empty() && release.version.isNotEmpty());
+        versionBox.setEnabled (idle);
+        installButton.setEnabled (idle && ready);
         removeButton.setEnabled (idle && anyInstalled);
-        installButton.setButtonText (anyInstalled ? "Update" : "Install");
+        installButton.setButtonText (! anyInstalled ? "Install" : newer && ! older ? "Update" : older && ! newer ? "Downgrade" : "Reinstall");
     }
 
     void check()
     {
         if (checker.isThreadRunning()) return;
-        for (auto& r : releaseList) r = {};
+        for (auto& r : releaseList) r.clear();
         for (auto& e : errors) e = {};
         list.repaint();
         update();
@@ -695,26 +834,49 @@ private:
 
     void confirmInstall()
     {
-        const auto targets = checkedTargets();
+        StringArray fallbacks;
+        const auto batches = checkedBatches (true, &fallbacks);
         StringArray foreign; // at the destination but not installed by us
         StringArray others;  // another copy a DAW would also find
-        int moving = 0;
-        for (auto& t : targets)
+        int moving = 0, changing = 0, downgrading = 0;
+        bool nightly = false;
+        for (auto& b : batches)
         {
-            if (t.old != File() && t.old != t.path && t.old.exists())
-                ++moving;
-            else if (t.old == File() && t.path.exists())
-                foreign.add (t.path.getFileName());
-
-            for (auto& folder : { systemPluginFolder (t.format), userPluginFolder (t.format) })
+            nightly = nightly || b.release.nightly;
+            for (auto& t : b.targets)
             {
-                const auto other = folder.getChildFile (t.path.getFileName());
-                if (other != t.path && other != t.old && other.exists())
-                    others.add (other.getFullPathName());
+                if (t.old != File() && t.old != t.path && t.old.exists())
+                    ++moving;
+                else if (t.old == File() && t.path.exists())
+                    foreign.add (t.path.getFileName());
+
+                if (const auto* item = manifest.find (b.product.id, t.plugin, t.format))
+                    if (item->version != b.release.version)
+                    {
+                        ++changing;
+                        if (! b.release.nightly && ! item->version.startsWith ("nightly")
+                              && isNewerVersion (item->version, b.release.version))
+                            ++downgrading;
+                    }
+
+                for (auto& folder : { systemPluginFolder (t.format), userPluginFolder (t.format) })
+                {
+                    const auto other = folder.getChildFile (t.path.getFileName());
+                    if (other != t.path && other != t.old && other.exists())
+                        others.add (other.getFullPathName());
+                }
             }
         }
 
         String message;
+        if (nightly)
+            message << "Nightly builds are unsigned test builds and may be unstable. Saved projects may not open in the stable version afterwards.\n\n";
+        if (! fallbacks.isEmpty())
+            message << "No nightly build exists for " << fallbacks.joinIntoString (", ") << "; its latest stable release is used.\n\n";
+        if (downgrading > 0)
+            message << downgrading << " item(s) will be replaced by an older version.\n\n";
+        else if (changing > 0 && nightly)
+            message << changing << " installed item(s) will change version.\n\n";
         if (moving > 0)
             message << moving << " installed item(s) will move to the selected folder.\n\n";
         if (! foreign.isEmpty())
@@ -723,8 +885,8 @@ private:
         if (! others.isEmpty())
             message << "Other copies exist, so your DAW may list plugins twice, for example:\n" << others[0];
 
-        if (message.isEmpty()) { start (targets, false); return; }
-        ask ("Before installing", message.trim(), "Install", [this, targets] { start (targets, false); });
+        if (message.isEmpty()) { start (batches, false); return; }
+        ask ("Before installing", message.trim(), "Install", [this, batches] { start (batches, false); });
     }
 
     void offerUpdate (const String& version)
@@ -735,10 +897,10 @@ private:
              [] { URL (launcherDownloadPage).launchInDefaultBrowser(); }, "Later");
     }
 
-    void start (std::vector<Target> targets, bool removing)
+    void start (std::vector<Batch> batches, bool removing)
     {
         if (job != nullptr) return;
-        job = std::make_unique<InstallJob> (product(), releaseList[(size_t) selected], targets, removing, manifest);
+        job = std::make_unique<InstallJob> (std::move (batches), removing, manifest);
         SafePointer<MainView> safe (this);
         job->onProgress = [safe] (String text, double value)
         {
@@ -765,6 +927,7 @@ private:
         for (auto* c : { (Component*) &list, (Component*) &selectAll, (Component*) &selectNone, (Component*) &refresh,
                          (Component*) &installButton, (Component*) &removeButton })
             c->setEnabled (! busy);
+        versionBox.setEnabled (! busy);
         for (auto* t : formatToggles) t->setEnabled (! busy);
         for (auto* t : pluginToggles) t->setEnabled (! busy);
         for (auto* b : folderBoxes) b->setEnabled (! busy);
@@ -772,10 +935,10 @@ private:
 
     void confirmRemove()
     {
-        const auto targets = checkedTargets();
-        if (! prefs.confirmUninstall) { start (targets, true); return; }
+        const auto batches = checkedBatches (false);
+        if (! prefs.confirmUninstall) { start (batches, true); return; }
         ask ("Uninstall", "Remove the ticked plugins that VialLauncher installed? Presets and skins are kept.", "Remove",
-             [this, targets] { start (targets, true); });
+             [this, batches] { start (batches, true); });
     }
 
     classic::Look& look;
@@ -786,13 +949,15 @@ private:
     Manifest manifest;
     File settings;
     std::map<String, File> folders;
-    std::vector<Release> releaseList;
+    std::vector<std::vector<Release>> releaseList;
+    int versionChoice = latestId;
     std::vector<String> errors;
     int selected = 0;
     double progress = 0.0;
 
     ListBox list;
-    Label title, info, formatsLabel, pluginsLabel, status;
+    Label title, info, versionLabel, formatsLabel, pluginsLabel, status;
+    ComboBox versionBox;
     OwnedArray<Label> folderLabels;
     OwnedArray<ComboBox> folderBoxes;
     TooltipWindow tooltips { this };

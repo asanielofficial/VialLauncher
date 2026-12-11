@@ -18,9 +18,12 @@ juce::String formatLabel (const juce::String& format);
 juce::String itemFileName (const juce::String& plugin, const juce::String& format, Os);
 
 struct Asset { juce::String name, url, sha256; juce::int64 size = 0; };
-struct Release { juce::String version; std::vector<Asset> assets; };
+// version is the tag without its "v"; for a nightly pre-release it is "nightly-" and the date.
+struct Release { juce::String version; std::vector<Asset> assets; bool nightly = false; };
 
 bool parseRelease (const juce::String& json, Release& out, juce::String& error);
+// Every release of a repository (a JSON array, or a single release): stable ones newest first, then the nightly, if any.
+bool parseReleases (const juce::String& json, std::vector<Release>& out, juce::String& error);
 // The archive that holds `format` for this product and OS, or nullptr.
 const Asset* findAsset (const Release&, const Product&, Os, const juce::String& format);
 bool isTrustedUrl (const juce::String& url, const Product&);
@@ -71,6 +74,7 @@ bool writePlan (const juce::File&, const std::vector<FileOp>&);
 int runPlan (const juce::File&);   // applies in order, stops at the first failure, returns how many succeeded
 constexpr int helperExitBase = 1000; // the helper exits with this plus that count
 
+juce::Result fetchReleases (const juce::String& repo, std::vector<Release>& out);
 juce::Result fetchLatestRelease (const juce::String& repo, Release& out);
 juce::Result download (const Asset&, const Product&, const juce::File& destination,
                        std::function<bool (double)> progress);   // return false to cancel
