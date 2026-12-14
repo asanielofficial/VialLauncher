@@ -59,6 +59,11 @@ int main()
     CHECK (parseReleases (R"({"tag_name":"v1.2","assets":[]})", list, error) && list.size() == 1);
     CHECK (! parseReleases ("[]", list, error));
 
+    std::vector<String> names;
+    CHECK (parseEffectNames (R"({"effects":[{"name":"Vial Chorus"},{"name":"Vial Ultracomb"}]})", names) && names.size() == 2);
+    CHECK (parseEffectNames (R"(["Vial Delay"])", names) && names.size() == 1 && names[0] == "Vial Delay");
+    CHECK (! parseEffectNames ("{}", names) && ! parseEffectNames ("nonsense", names));
+
     Release f { "1.5", { { "VialFX-1.5-macos-au.zip", {}, {}, 0 } } };
     CHECK (findAsset (f, fx, Os::mac, "component") != nullptr);
     CHECK (findAsset (f, fx, Os::mac, "vst3") == nullptr);

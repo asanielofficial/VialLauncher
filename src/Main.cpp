@@ -26,15 +26,29 @@ static const char* const doneMarker = "viallauncher-done:";
 
 // Runs the operations with administrator rights, after the system's own prompt.
 // Returns how many succeeded, or -1 if permission was not given.
-static int applyAsAdmin (const std::vector<FileOp>& ops, const File& temp)
+static int applyAsAdmin (const std::vector<FileOp>& ops, const File& temp, String& problem)
 {
     const auto plan = temp.getChildFile ("plan.json");
+    const auto resultFile = plan.withFileExtension ("result"); // the helper says there what it did and why it stopped
     if (! writePlan (plan, ops)) return -1;
     auto exe = File::getSpecialLocation (File::currentExecutableFile).getFullPathName();
 
    #if JUCE_WINDOWS
-    const auto code = runWithUac (exe.toWideCharPointer(), plan.getFullPathName().toWideCharPointer());
-    return code >= helperExitBase ? (int) code - helperExitBase : -1;
+    unsigned long error = 0;
+    const auto code = runWithUac (exe.toWideCharPointer(), plan.getFullPathName().toWideCharPointer(), &error);
+    if (code < 0 && error != 1223)   // 1223: the user pressed No
+    {
+        problem = "Windows could not start the administrator helper (error " + String ((int) error) + ").";
+        return -1;
+    }
+    if (const auto lines = StringArray::fromLines (resultFile.loadFileAsString()); lines.size() > 0 && lines[0].containsOnly ("0123456789"))
+    {
+        problem = lines.size() > 1 ? lines[1] : String();
+        return lines[0].getIntValue();
+    }
+    if (code >= helperExitBase) return (int) code - helperExitBase;
+    if (code >= 0) problem = "The administrator helper stopped without a result (exit code " + String ((int) code) + ").";
+    return -1;
    #else
     StringArray command;
    #if JUCE_MAC
@@ -50,6 +64,8 @@ static int applyAsAdmin (const std::vector<FileOp>& ops, const File& temp)
     ChildProcess process;
     if (! process.start (command)) return -1;
     const auto output = process.readAllProcessOutput();
+    if (const auto lines = StringArray::fromLines (resultFile.loadFileAsString()); lines.size() > 1)
+        problem = lines[1];
     return output.contains (doneMarker) ? output.fromLastOccurrenceOf (doneMarker, false, false).getIntValue() : -1;
    #endif
 }
@@ -179,16 +195,19 @@ private:
         if (! ops.empty())
         {
             report ("Waiting for administrator permission...", -1.0);
-            const int done = applyAsAdmin (ops, temp);
+            String problem;
+            const int done = applyAsAdmin (ops, temp, problem);
             if (done < 0)
-                return Result::fail ("Administrator permission was not given. Choose a user folder to avoid it.");
+                return Result::fail (problem.isNotEmpty() ? problem
+                                                          : "Administrator permission was not given. Choose a user folder to avoid it.");
             for (int i = 0; i < jmin (done, (int) index.size()); ++i)
             {
                 const auto recorded = record (steps[index[(size_t) i]]);
                 if (recorded.failed()) return recorded;
             }
             if (done < (int) ops.size())
-                return Result::fail ("Could not change " + ops[(size_t) done].target.getFileName() + ". Close your DAW and try again.");
+                return Result::fail ("Could not change " + ops[(size_t) done].target.getFileName()
+                                     + (problem.isNotEmpty() ? ": " + problem : String (". Close your DAW and try again.")));
         }
 
         for (size_t i = 0; i < steps.size(); ++i)
@@ -233,11 +252,24 @@ public:
             std::vector<Release> releases;
             String error;
             if (localFolder != File())   // --releases <folder>: offline testing
+            {
                 parseReleases (localFolder.getChildFile (product.repo + ".json").loadFileAsString(), releases, error);
+                // <repo>.effects.json stands in for the release assets that list the plugins of the stable and nightly builds.
+                bool stable = false;
+                for (auto& r : releases)
+                    if (r.nightly || ! std::exchange (stable, true))
+                        r.effectsKnown = parseEffectNames (localFolder.getChildFile (product.repo + (r.nightly ? ".nightly" : "") + ".effects.json")
+                                                               .loadFileAsString(), r.effects);
+            }
             else
             {
                 const auto result = fetchReleases (product.repo, releases);
                 if (result.failed()) error = result.getErrorMessage();
+                // The newest stable release and the nightly are the ones usually installed; older ones stay unknown.
+                bool stable = false;
+                for (auto& r : releases)
+                    if (r.nightly || ! std::exchange (stable, true))
+                        fetchEffects (r, product);
             }
             MessageManager::callAsync ([f = onResult, i, releases, error] { f (i, releases, error); });
         }
@@ -617,6 +649,21 @@ private:
         return stableLatest (p);
     }
 
+    // False when the chosen release lists its plugins and this one is not among them.
+    bool inChosenRelease (const String& productId, const String& plugin) const
+    {
+        for (size_t p = 0; p < catalog().size(); ++p)
+            if (catalog()[p].id == productId)
+            {
+                const auto* r = releaseFor ((int) p, versionChoice);
+                if (r == nullptr || ! r->effectsKnown) return true;
+                return std::find (r->effects.begin(), r->effects.end(), plugin) != r->effects.end();
+            }
+        return true;
+    }
+
+    static bool unavailable (const Component& c) { return (bool) c.getProperties() ["unavailable"]; }
+
     void fillVersionBox()
     {
         versionBox.clear (dontSendNotification);
@@ -644,7 +691,7 @@ private:
     void tickAll (bool on)
     {
         for (auto* t : formatToggles) t->setToggleState (on, dontSendNotification);
-        for (auto* t : pluginToggles) t->setToggleState (on, dontSendNotification);
+        for (auto* t : pluginToggles) t->setToggleState (on && ! unavailable (*t), dontSendNotification);
         update();
     }
 
@@ -747,7 +794,7 @@ private:
                 {
                     const auto format = f->getComponentID();
                     const auto id = pl->getComponentID();
-                    if (! f->getToggleState() || ! pl->getToggleState() || ! id.startsWith (product.id + "|")
+                    if (! f->getToggleState() || ! pl->getToggleState() || unavailable (*pl) || ! id.startsWith (product.id + "|")
                           || ! product.formats (currentOs()).contains (format))
                         continue;
                     const auto plugin = id.fromFirstOccurrenceOf ("|", false, false);
@@ -784,8 +831,13 @@ private:
                 if (const auto* item = manifest.find (productId, name, f))
                     if (item->path.exists())
                         have.add (formatLabel (f) + " " + item->version);
-            auto label = t->getButtonText().upToFirstOccurrenceOf ("   [installed", false, false);
-            t->setButtonText (have.isEmpty() ? label : label + "   [installed: " + have.joinIntoString (", ") + "]");
+            auto label = t->getButtonText().upToFirstOccurrenceOf ("   [", false, false);
+            const bool missing = ! inChosenRelease (productId, name), wasMissing = unavailable (*t);
+            t->getProperties().set ("unavailable", missing);
+            if (missing || wasMissing) t->setToggleState (! missing, dontSendNotification); // ticked again once it is available
+            t->setEnabled (job == nullptr && ! missing);
+            t->setButtonText (missing ? label + "   [not in this version]"
+                                      : have.isEmpty() ? label : label + "   [installed: " + have.joinIntoString (", ") + "]");
         }
 
         for (auto* box : folderBoxes)
@@ -929,7 +981,7 @@ private:
             c->setEnabled (! busy);
         versionBox.setEnabled (! busy);
         for (auto* t : formatToggles) t->setEnabled (! busy);
-        for (auto* t : pluginToggles) t->setEnabled (! busy);
+        for (auto* t : pluginToggles) t->setEnabled (! busy && ! unavailable (*t));
         for (auto* b : folderBoxes) b->setEnabled (! busy);
     }
 
@@ -1057,7 +1109,9 @@ extern "C" JUCE_MAIN_FUNCTION
 
     if (plan != File())
     {
-        const int done = runPlan (plan);
+        String why;
+        const int done = runPlan (plan, &why);
+        plan.withFileExtension ("result").replaceWithText (String (done) + "\n" + why.replace ("\n", " "));
         std::cout << doneMarker << done << std::endl;
         return helperExitBase + done;
     }

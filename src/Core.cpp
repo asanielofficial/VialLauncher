@@ -32,7 +32,7 @@ const std::vector<Product>& catalog()
         { "bundle",    "VialFX-Bundle", "vialfx-bundle",
           { "Vial Chorus", "Vial Compressor", "Vial Delay", "Vial Distortion", "Vial EQ", "Vial Filter",
             "Vial Flanger", "Vial Phaser", "Vial Reverb", "Vial Pitch Shifter", "Vial Utility",
-            "Vial Freq Shifter", "Vial Vibrato", "Vial Tremolo", "Vial Morph", "Vial Resonator" } } };
+            "Vial Freq Shifter", "Vial Vibrato", "Vial Tremolo", "Vial Morph", "Vial Resonator", "Vial Ultracomb" } } };
     return products;
 }
 
@@ -427,7 +427,7 @@ bool writePlan (const File& file, const std::vector<FileOp>& ops)
     return file.replaceWithText (JSON::toString (var (list)));
 }
 
-int runPlan (const File& file)
+int runPlan (const File& file, String* firstError)
 {
     var root;
     if (JSON::parse (file.loadFileAsString(), root).failed() || ! root.isArray()) return 0;
@@ -442,7 +442,17 @@ int runPlan (const File& file)
         };
         const FileOp op { path ("source"), path ("target"), path ("keep") };
         // A source that was given but is not usable must not turn into a removal.
-        if ((v["source"].toString().isNotEmpty() && op.source == File()) || applyOp (op).failed()) break;
+        if (v["source"].toString().isNotEmpty() && op.source == File())
+        {
+            if (firstError != nullptr) *firstError = "The plan holds an unusable path.";
+            break;
+        }
+        const auto result = applyOp (op);
+        if (result.failed())
+        {
+            if (firstError != nullptr) *firstError = result.getErrorMessage();
+            break;
+        }
         ++done;
     }
     return done;
@@ -456,6 +466,38 @@ static std::unique_ptr<InputStream> open (const String& url, int& status)
                                             .withConnectionTimeoutMs (15000)
                                             .withNumRedirectsToFollow (5)
                                             .withStatusCode (&status));
+}
+
+bool parseEffectNames (const String& json, std::vector<String>& names)
+{
+    var root;
+    if (JSON::parse (json, root).failed()) return false;
+    const auto list = root.isArray() ? root : root["effects"];
+    auto* array = list.getArray();
+    if (array == nullptr) return false;
+
+    names.clear();
+    for (auto& item : *array)
+    {
+        const auto name = item.isString() ? item.toString() : item["name"].toString();
+        if (name.isNotEmpty()) names.push_back (name);
+    }
+    return ! names.empty();
+}
+
+Result fetchEffects (Release& release, const Product& product)
+{
+    for (auto& asset : release.assets)
+        if (asset.name == "effects.json")
+        {
+            if (! isTrustedUrl (asset.url, product)) return Result::fail ("Unexpected address for effects.json");
+            int status = 0;
+            auto stream = open (asset.url, status);
+            if (stream == nullptr || status != 200) return Result::fail ("Cannot read effects.json");
+            release.effectsKnown = parseEffectNames (stream->readEntireStreamAsString().substring (0, 1 << 20), release.effects);
+            return release.effectsKnown ? Result::ok() : Result::fail ("effects.json is unreadable");
+        }
+    return Result::ok(); // none published: everything stays selectable
 }
 
 Result fetchReleases (const String& repo, std::vector<Release>& out)

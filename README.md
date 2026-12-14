@@ -8,7 +8,7 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 *Screenshot from the Linux build with sample version numbers.*
 
-> **Status:** version 1.4. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> **Status:** version 1.5. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
 ## Download
@@ -149,3 +149,9 @@ For offline testing, `VialLauncher --releases <folder>` reads `<repo>.json` file
 ## License
 
 GPLv3, see [LICENSE](LICENSE). Built with [JUCE](https://github.com/juce-framework/JUCE) 7.
+
+## Release lists (`effects.json`)
+
+A release may carry an asset named `effects.json` that lists the plugins it contains:
+`{"effects":[{"name":"Vial Chorus"},{"name":"Vial Ultracomb"}]}`. VialLauncher reads it for the newest stable release and
+the nightly build and greys out plugins that are not in the version you chose. Releases without it behave as before.

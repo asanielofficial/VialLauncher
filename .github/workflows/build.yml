@@ -52,6 +52,24 @@ jobs:
           Start-Process .\VialLauncher-windows-setup.exe -ArgumentList '/VERYSILENT','/CURRENTUSER','/SUPPRESSMSGBOXES' -Wait
           if (-not (Test-Path "$env:LOCALAPPDATA\Programs\VialLauncher\VialLauncher.exe")) { Write-Host "::error::installer did not install"; exit 1 }
 
+      - name: Test the administrator helper (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The helper is what UAC starts: "VialLauncher.exe --apply <plan>". Run it as a plain process.
+          $exe = "$PWD\build\VialLauncher_artefacts\Release\VialLauncher.exe"
+          $dir = Join-Path $env:RUNNER_TEMP 'helper test'
+          New-Item -ItemType Directory -Force "$dir\src", "$dir\dst" | Out-Null
+          Set-Content "$dir\src\Vial Chorus.vst3" 'x'
+          $plan = @(@{ source = "$dir\src\Vial Chorus.vst3"; target = "$dir\dst\Vial Chorus.vst3"; keep = '' },
+                    @{ source = "$dir\src\Vial Delay.vst3";  target = "$dir\dst\Vial Delay.vst3";  keep = '' })
+          ConvertTo-Json -InputObject $plan | Set-Content "$dir\plan.json"
+          $p = Start-Process $exe -ArgumentList '--apply', "`"$dir\plan.json`"" -Wait -PassThru
+          Write-Host "exit code $($p.ExitCode)"; Get-Content "$dir\plan.result"
+          if ($p.ExitCode -ne 1001) { Write-Host "::error::helper returned $($p.ExitCode), expected 1001"; exit 1 }
+          if (-not (Test-Path "$dir\dst\Vial Chorus.vst3")) { Write-Host "::error::helper did not install"; exit 1 }
+          if ((Get-Content "$dir\plan.result" -TotalCount 1) -ne '1') { Write-Host "::error::no result file"; exit 1 }
+
       - name: Package and test installer (macOS)
         if: runner.os == 'macOS'
         run: |

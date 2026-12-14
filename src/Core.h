@@ -19,7 +19,15 @@ juce::String itemFileName (const juce::String& plugin, const juce::String& forma
 
 struct Asset { juce::String name, url, sha256; juce::int64 size = 0; };
 // version is the tag without its "v"; for a nightly pre-release it is "nightly-" and the date.
-struct Release { juce::String version; std::vector<Asset> assets; bool nightly = false; };
+struct Release
+{
+    juce::String version;
+    std::vector<Asset> assets;
+    bool nightly = false;
+    // Plugin names this release contains, from its optional "effects.json" asset (empty and unknown if it has none).
+    std::vector<juce::String> effects;
+    bool effectsKnown = false;
+};
 
 bool parseRelease (const juce::String& json, Release& out, juce::String& error);
 // Every release of a repository (a JSON array, or a single release): stable ones newest first, then the nightly, if any.
@@ -71,9 +79,13 @@ bool needsAdmin (const FileOp&);
 
 // Hand-over to the copy of the launcher that runs with administrator rights.
 bool writePlan (const juce::File&, const std::vector<FileOp>&);
-int runPlan (const juce::File&);   // applies in order, stops at the first failure, returns how many succeeded
+int runPlan (const juce::File&, juce::String* firstError = nullptr); // how many operations succeeded   // applies in order, stops at the first failure, returns how many succeeded
 constexpr int helperExitBase = 1000; // the helper exits with this plus that count
 
+// effects.json: {"effects":[{"name":"Vial Chorus"},...]} (a plain list of names also works).
+bool parseEffectNames (const juce::String& json, std::vector<juce::String>& names);
+// Downloads the release's effects.json, if it has one, into release.effects.
+juce::Result fetchEffects (Release& release, const Product& product);
 juce::Result fetchReleases (const juce::String& repo, std::vector<Release>& out);
 juce::Result fetchLatestRelease (const juce::String& repo, Release& out);
 juce::Result download (const Asset&, const Product&, const juce::File& destination,
