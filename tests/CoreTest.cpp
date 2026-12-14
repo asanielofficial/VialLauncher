@@ -164,5 +164,18 @@ int main()
 
     root.deleteRecursively();
     std::cout << (failures == 0 ? "All core tests passed" : "Core tests FAILED") << std::endl;
+    // Against the real nightly assets, only when asked for (needs the network): VIAL_LIVE=1
+    if (juce::SystemStats::getEnvironmentVariable ("VIAL_LIVE", {}) == "1")
+    {
+        Release live;
+        live.assets.push_back ({ "effects.json", "https://github.com/asanielofficial/vialfx-bundle/releases/download/nightly/effects.json", {}, 0 });
+        const auto fetched = fetchEffects (live, bundle);
+        std::cout << "live: " << (fetched.wasOk() ? "ok" : fetched.getErrorMessage()) << ", " << live.effects.size() << " effects" << std::endl;
+        CHECK (fetched.wasOk() && live.effectsKnown);
+        for (auto& plugin : bundle.plugins)
+            CHECK (std::find (live.effects.begin(), live.effects.end(), plugin) != live.effects.end());
+        CHECK (live.effects.size() == bundle.plugins.size());
+    }
+
     return failures == 0 ? 0 : 1;
 }

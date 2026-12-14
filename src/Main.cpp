@@ -81,6 +81,7 @@ public:
     std::function<void (String, double)> onProgress;
     std::function<void (Result)> onDone;
     std::atomic<bool> applying { false }; // files are being changed: do not quit now
+    String note;                          // set before onDone: plugins that were left out
 
     void run() override
     {
@@ -125,6 +126,7 @@ private:
     // Downloads and unpacks everything before anything on disk is changed.
     Result prepare (const File& temp, std::vector<Step>& steps)
     {
+        StringArray skipped;
         std::map<String, File> unpacked; // product and asset name -> folder, so shared archives download once
 
         for (auto& batch : batches)
@@ -161,13 +163,28 @@ private:
 
                 const auto name = itemFileName (target.plugin, target.format, currentOs());
                 const auto source = findItem (unpacked[key], name);
-                if (source == File()) return Result::fail (name + " is not in the download.");
+                if (source == File())
+                {
+                    // Newer plugins are not in older bundle releases: leave them out instead of failing the lot.
+                    if (product.id == "bundle")
+                    {
+                        skipped.addIfNotAlreadyThere (target.plugin);
+                        continue;
+                    }
+                    return Result::fail (name + " is not in the download.");
+                }
 
                 steps.push_back ({ { source, target.path, {} }, target, -1, false, product.id, batch.release.version });
                 if (target.old != File() && target.old != target.path && target.old.exists())
                     steps.push_back ({ { {}, target.old, target.path }, target, (int) steps.size() - 1, false,
                                        product.id, batch.release.version });
             }
+
+        if (steps.empty() && ! skipped.isEmpty())
+            return Result::fail (skipped.joinIntoString (", ") + (skipped.size() == 1 ? " is" : " are")
+                                 + " not in this release. Choose a newer version or the nightly build.");
+        if (! skipped.isEmpty())
+            note = "Left out, not in this release: " + skipped.joinIntoString (", ") + ". ";
         return Result::ok();
     }
 
@@ -963,9 +980,11 @@ private:
         job->onDone = [safe, removing] (Result result)
         {
             if (safe == nullptr) return;
+            const auto note = safe->job != nullptr ? safe->job->note : String();
             safe->job.reset();
             safe->setBusy (false);
-            safe->status.setText (result.failed() ? result.getErrorMessage() : removing ? String ("Removed.") : String ("Done. Rescan plugins in your DAW."), dontSendNotification);
+            safe->status.setText (result.failed() ? result.getErrorMessage()
+                                                  : removing ? String ("Removed.") : note + "Done. Rescan plugins in your DAW.", dontSendNotification);
             safe->update();
         };
         progress = -1.0;
