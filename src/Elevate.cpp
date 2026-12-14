@@ -40,6 +40,14 @@ long runWithUac (const std::wstring& exe, const std::wstring& plan, unsigned lon
 
 std::wstring planFromCommandLine()
 {
-    return __argc == 3 && std::wstring (__wargv[1]) == L"--apply" ? std::wstring (__wargv[2]) : std::wstring();
+    // (__wargv is null in a program that starts through WinMain, so ask Windows for the arguments.)
+    int count = 0;
+    LPWSTR* args = CommandLineToArgvW (GetCommandLineW(), &count);
+    if (args == nullptr) return {};
+
+    std::wstring plan;
+    if (count == 3 && std::wstring (args[1]) == L"--apply") plan = args[2];
+    LocalFree (args);
+    return plan;
 }
 #endif
