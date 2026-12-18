@@ -83,8 +83,7 @@ already offers for plugin formats).
 ## 7. Releases and discovery
 
 - Each pack is released from its own GitHub repository with a stable tag and an optional `nightly` pre-release, like the plugins.
-- A **catalog**, `packs.json`, in a repository you name (proposal: `asanielofficial/VialEffects`, one file, edited by pull
-  request), lists the packs:
+- A **catalog**, `packs.json`, in `asanielofficial/VialEffects` (one file, edited by pull request; extra catalogs are allowed, see section 9), lists the packs:
   `{"packs":[{"id":"ultracomb","name":"Ultracomb","repo":"VialUltracomb","description":"...","hosts":["vialsynth","vialfx"]}]}`.
   VialLauncher reads this one file, so a new pack appears without a launcher update. Each pack release carries the zips per OS and
   a `pack.json` copy of its `effect.json` summary for the launcher's version and host checks.
@@ -100,14 +99,22 @@ already offers for plugin formats).
 - Installed packs are recorded in `installed.json` like plugins (id, version, path). Update moves nothing unless the folder changed.
 - After installing, the status line says to use "Rescan effects" in the host (or restart the DAW).
 
-## 9. Open questions (need your decision)
+## 9. Decisions (2026-12-18)
 
-1. **Catalog location.** One `packs.json` in a new repo, or a list inside each host repo's release?
-2. **First loadable effect.** Is Ultracomb the pilot, or a smaller one such as Vial Utility (fewer parameters, no `requires`)?
-3. **Custom UI.** Generated panels only for format 1?
-4. **Licensing of third-party packs.** Anyone can write a pack. Should the launcher only list packs from your catalog (recommended)?
-5. **Code signing.** macOS needs packs signed (or ad-hoc signed and quarantine-cleared by the launcher); Windows may warn on unsigned DLLs.
-6. **Host order.** Port the `vial-effects` framework into VialSynth first, or add the loader to VialFX first and VialSynth after?
+1. **Catalog:** one `packs.json` in a new repository (`asanielofficial/VialEffects`).
+2. **Pilot:** Ultracomb, so the loader must handle its `freq_shifter` dependency and its parameter set.
+3. **Host order:** VialFX gets the loader first; VialSynth follows (porting the `vial-effects` framework there first).
+4. **Third-party catalogs:** allowed. The launcher has an Effects setting "Catalogs" (a list of URLs, the default catalog first).
+   Packs from any other catalog are marked **unverified** and need an extra confirmation before install, because a pack is native
+   code that runs inside the DAW. The launcher never hides which catalog a pack came from.
+5. **UI:** generated panel from `params` only in format 1.
+
+Still open:
+
+- **Signing:** macOS needs packs signed (or ad-hoc signed and quarantine-cleared by the launcher); Windows may warn on unsigned DLLs.
+  Proposal: ad-hoc sign on macOS in the pack's CI; document the Windows warning.
+- **Third-party packs and `hosts`:** a third-party pack may target a host version that does not exist yet; the launcher treats an unknown
+  version as "not compatible" and greys it out.
 
 ## 10. Work breakdown
 
