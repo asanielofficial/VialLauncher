@@ -8,7 +8,7 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 *Screenshot from the Linux build with sample version numbers.*
 
-> **Status:** version 1.5. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> **Status:** version 1.6. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
 ## Download
@@ -50,6 +50,17 @@ older release, so you can go back to an older version: choosing one installs it 
 (the others keep their latest stable release). Nightly builds are unsigned test builds made from the newest `main` commit; they
 may be unstable, and VialLauncher says so before installing one. The installed version is shown next to each plugin
 (a nightly shows as `nightly-` and its date).
+
+## Effect packs
+
+Extra effects for VialFX (and later VialSynth) are installed as **effect packs**: each one is a row in the list (Ultracomb is the first).
+Tick **Effects**, choose **Shared** or **My folder**, and press **Install**. The packs come from the catalogue
+[`packs.json`](https://github.com/asanielofficial/VialEffects) and are installed next to the plugins, in
+`C:\Program Files\Common Files\Vial\Effects` / `%LOCALAPPDATA%\Vial\Effects` (Windows),
+`/Library/Audio/Plug-Ins/Vial/Effects` / `~/Library/Audio/Plug-Ins/Vial/Effects` (macOS) or `/usr/lib/vial/effects` /
+`~/.vial/effects` (Linux). A pack that needs a newer VialFX than the one VialLauncher installed is greyed out with the reason.
+The host looks for packs when it starts, so restart your DAW (or use **Rescan effect packs** in the plugin for a library that
+did not load). See [docs/EFFECT_PACKS.md](docs/EFFECT_PACKS.md).
 
 ## Themes and preferences
 

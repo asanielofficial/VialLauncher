@@ -162,6 +162,122 @@ int main()
     CHECK (! broken.isReadable() && ! broken.put ({ "a", "b", "vst3", "1", target }));
     CHECK (record.loadFileAsString() == "not json");
 
+
+    // ---- effect packs
+    std::vector<Product> packs;
+    CHECK (parsePackCatalog (R"({"packs":[
+        {"id":"ultracomb","name":"Ultracomb","repo":"VialEffects","tag_prefix":"ultracomb-","description":"Comb","hosts":["vialfx"]},
+        {"id":"../evil","name":"x","repo":"VialEffects"},
+        {"id":"ok","repo":"bad/repo"},
+        {"id":"solo","name":"Solo","repo":"VialSolo"}]})", packs, error));
+    CHECK (packs.size() == 2 && packs[0].pack && packs[0].id == "pack-ultracomb" && packs[0].plugins[0] == "ultracomb");
+    CHECK (packs[0].tagPrefix == "ultracomb-" && packs[1].tagPrefix.isEmpty() && packs[1].name == "Solo");
+    CHECK (packs[0].formats (Os::windows) == StringArray ({ "pack" }));
+    CHECK (! parsePackCatalog ("nonsense", packs, error));
+    const auto& uc = packs[0];
+
+    CHECK (parseReleases (R"([
+        {"tag_name":"fx-nightly","prerelease":true,"published_at":"2026-12-24T01:02:03Z","assets":[]},
+        {"tag_name":"ultracomb-nightly","prerelease":true,"published_at":"2026-12-24T01:02:03Z","assets":[
+            {"name":"ultracomb-0.9.0-windows-x64.zip","size":1,"browser_download_url":"https://github.com/asanielofficial/VialEffects/releases/download/ultracomb-nightly/ultracomb-0.9.0-windows-x64.zip"},
+            {"name":"ultracomb-0.9.0-macos-universal.zip","size":1},{"name":"ultracomb-0.9.0-linux-x64.zip","size":1},
+            {"name":"pack.json","size":1}]},
+        {"tag_name":"ultracomb-v1.0.0","assets":[{"name":"ultracomb-1.0.0-linux-x64.zip","size":1}]},
+        {"tag_name":"ultracomb-v0.9","assets":[]},
+        {"tag_name":"other-v3.0","assets":[]}])", list, error, "ultracomb-"));
+    CHECK (list.size() == 3 && list[0].version == "1.0.0" && list[1].version == "0.9" && list[2].nightly);
+    CHECK (findAsset (list[0], uc, Os::linux_, "pack")->name == "ultracomb-1.0.0-linux-x64.zip");
+    CHECK (findAsset (list[0], uc, Os::windows, "pack") == nullptr);
+    CHECK (findAsset (list[2], uc, Os::windows, "pack")->name == "ultracomb-0.9.0-windows-x64.zip");   // a nightly: the pack's own version
+    CHECK (findAsset (list[2], uc, Os::mac, "pack")->name == "ultracomb-0.9.0-macos-universal.zip");
+    CHECK (isTrustedUrl (findAsset (list[2], uc, Os::windows, "pack")->url, uc));
+    CHECK (! isTrustedUrl ("https://github.com/asanielofficial/vialsynth/releases/download/v1/a.zip", uc));
+    CHECK (itemFileName ("ultracomb", "pack", Os::windows) == "ultracomb");
+    CHECK (systemPluginFolder ("pack") != userPluginFolder ("pack") && userPluginFolder ("pack").getFileName().equalsIgnoreCase ("effects"));
+    CHECK (systemPluginFolder ("pack").getFileName().equalsIgnoreCase ("effects"));
+
+    // pack.json and the host version check
+    Release rel;
+    CHECK (parsePackInfo (R"({"id":"ultracomb","version":"1.0.0","format":1,"hosts":{"vialfx":"1.7","vialsynth":"1.4"}})", rel, uc));
+    CHECK (rel.hostsKnown && rel.hosts["vialfx"] == "1.7");
+    CHECK (! parsePackInfo (R"({"id":"other","hosts":{"vialfx":"1.7"}})", rel, uc));
+    parsePackInfo (R"({"id":"ultracomb","hosts":{"vialfx":"1.7","vialsynth":"1.4"}})", rel, uc);
+    const auto hostFile = root.getChildFile ("VialFX.vst3");
+    hostFile.createDirectory();
+    {
+        Manifest none (root.getChildFile ("none.json"));
+        CHECK (packBlocker (rel, none).isEmpty());                                     // no host installed: nothing to compare
+        Manifest m (root.getChildFile ("hosts.json"));
+        m.put ({ "vialfx", "VialFX", "vst3", "1.6", hostFile });
+        CHECK (packBlocker (rel, m) == "Needs VialFX 1.7 or newer (you have 1.6).");
+        m.put ({ "vialfx", "VialFX", "vst3", "1.7", hostFile });
+        CHECK (packBlocker (rel, m).isEmpty());
+        m.put ({ "vialfx", "VialFX", "vst3", "nightly-2026-12-20", hostFile });
+        CHECK (packBlocker (rel, m).isEmpty());                                        // a nightly counts as new enough
+        m.put ({ "vialfx", "VialFX", "vst3", "1.6", hostFile });
+        m.put ({ "vialsynth", "VialSynth", "vst3", "1.4.1", hostFile });
+        CHECK (packBlocker (rel, m).isEmpty());                                        // one host that can load it is enough
+    }
+
+    // a pack folder: validated, installed into an "effects" folder, removed again, and nothing else is touched
+    const auto packSrc = root.getChildFile ("pk/ultracomb");
+    packSrc.createDirectory();
+    const String libName = currentOs() == Os::windows ? "ultracomb.dll" : currentOs() == Os::mac ? "ultracomb.dylib" : "ultracomb.so";
+    packSrc.getChildFile ("effect.json").replaceWithText ("{\"id\":\"ultracomb\",\"format\":1,\"library\":{\"windows\":\"ultracomb.dll\",\"macos\":\"ultracomb.dylib\",\"linux\":\"ultracomb.so\"}}");
+    CHECK (checkPackFolder (packSrc, "ultracomb", currentOs()).failed());              // no library yet
+    packSrc.getChildFile (libName).replaceWithText ("lib");
+    CHECK (checkPackFolder (packSrc, "ultracomb", currentOs()).wasOk());
+    CHECK (checkPackFolder (packSrc, "other", currentOs()).failed());
+    packSrc.getChildFile ("effect.json").replaceWithText ("{\"id\":\"ultracomb\",\"format\":2,\"library\":{\"linux\":\"ultracomb.so\"}}");
+    CHECK (checkPackFolder (packSrc, "ultracomb", currentOs()).failed());
+    packSrc.getChildFile ("effect.json").replaceWithText ("{\"id\":\"ultracomb\",\"format\":1,\"library\":{\"windows\":\"..\\\\x.dll\",\"macos\":\"../x\",\"linux\":\"../x\"}}");
+    CHECK (checkPackFolder (packSrc, "ultracomb", currentOs()).failed());               // a library path may not climb out
+    packSrc.getChildFile ("effect.json").replaceWithText ("{\"id\":\"ultracomb\",\"format\":1,\"library\":{\"windows\":\"ultracomb.dll\",\"macos\":\"ultracomb.dylib\",\"linux\":\"ultracomb.so\"}}");
+
+    const auto effectsDir = root.getChildFile ("fx/Effects");
+    CHECK (applyOp ({ packSrc, effectsDir.getChildFile ("ultracomb"), {} }).wasOk());
+    CHECK (effectsDir.getChildFile ("ultracomb").getChildFile (libName).existsAsFile());
+    CHECK (applyOp ({ packSrc, root.getChildFile ("fx/Other/ultracomb"), {} }).failed());           // not an effects folder
+    CHECK (applyOp ({ packSrc, effectsDir.getChildFile ("Ultra Comb"), {} }).failed());             // not a pack id (and a name mismatch)
+    CHECK (applyOp ({ {}, effectsDir, {} }).failed() && effectsDir.exists());                       // the folder itself is never removed
+    CHECK (applyOp ({ {}, root.getChildFile ("fx/Other"), {} }).failed());
+    CHECK (applyOp ({ {}, effectsDir.getChildFile ("ultracomb"), {} }).wasOk() && ! effectsDir.getChildFile ("ultracomb").exists());
+    CHECK (effectsDir.exists());
+
+    setPackProducts (packs);
+    CHECK (catalog().size() == builtInProductCount() + 2 && catalog()[builtInProductCount()].pack);
+    setPackProducts ({});
+    CHECK (catalog().size() == builtInProductCount());
+
+    // Against the published pack, when asked for (needs the network): VIAL_LIVE=1
+    if (juce::SystemStats::getEnvironmentVariable ("VIAL_LIVE", {}) == "1")
+    {
+        std::vector<Product> livePacks;
+        const auto cat = fetchPackCatalog (livePacks);
+        std::cout << "live catalogue: " << (cat.wasOk() ? String (livePacks.size()) + " pack(s)" : cat.getErrorMessage()) << std::endl;
+        if (! cat.wasOk())   // not published yet: the entry that will be in it
+            parsePackCatalog (R"({"packs":[{"id":"ultracomb","name":"Ultracomb","repo":"VialEffects","tag_prefix":"ultracomb-"}]})", livePacks, error);
+        if (! livePacks.empty())
+        {
+            const auto& pk = livePacks[0];
+            std::vector<Release> rels;
+            CHECK (fetchReleases (pk.repo, rels, pk.tagPrefix).wasOk() && ! rels.empty());
+            auto& chosen = rels.back();   // the nightly, or the oldest stable
+            CHECK (fetchPackInfo (chosen, pk).wasOk() && chosen.hostsKnown);
+            const auto* asset = findAsset (chosen, pk, currentOs(), "pack");
+            CHECK (asset != nullptr);
+            if (asset != nullptr)
+            {
+                const auto zipFile = root.getChildFile ("live.zip");
+                CHECK (download (*asset, pk, zipFile, [] (double) { return true; }).wasOk());
+                CHECK (extractArchive (zipFile, root.getChildFile ("live")).wasOk());
+                const auto folder = findItem (root.getChildFile ("live"), pk.plugins[0]);
+                CHECK (folder.isDirectory() && checkPackFolder (folder, pk.plugins[0], currentOs()).wasOk());
+                std::cout << "live pack: " << asset->name << ", hosts vialfx " << chosen.hosts["vialfx"] << std::endl;
+            }
+        }
+    }
+
     root.deleteRecursively();
     std::cout << (failures == 0 ? "All core tests passed" : "Core tests FAILED") << std::endl;
     // Against the real nightly assets, only when asked for (needs the network): VIAL_LIVE=1

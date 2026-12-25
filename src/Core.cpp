@@ -17,6 +17,7 @@ Os currentOs()
 
 StringArray Product::formats (Os os) const
 {
+    if (pack) return StringArray { "pack" };
     StringArray f { "vst3", "clap" };
     if (os == Os::mac) f.add ("component");
     if (id != "vialsynth" || os == Os::linux_) f.add ("lv2"); // VialSynth has LV2 on Linux only
@@ -24,7 +25,7 @@ StringArray Product::formats (Os os) const
     return f;
 }
 
-const std::vector<Product>& catalog()
+static const std::vector<Product>& builtIn()
 {
     static const std::vector<Product> products {
         { "vialsynth", "VialSynth", "vialsynth", { "VialSynth" } },
@@ -36,13 +37,30 @@ const std::vector<Product>& catalog()
     return products;
 }
 
+static std::vector<Product>& allProducts()
+{
+    static std::vector<Product> all = builtIn();
+    return all;
+}
+
+const std::vector<Product>& catalog() { return allProducts(); }
+size_t builtInProductCount() { return builtIn().size(); }
+
+void setPackProducts (const std::vector<Product>& packs)
+{
+    auto& all = allProducts();
+    all = builtIn();
+    all.insert (all.end(), packs.begin(), packs.end());
+}
+
 String formatLabel (const String& f)
 {
-    return f == "component" ? "AU" : f == "standalone" ? "App" : f.toUpperCase();
+    return f == "component" ? "AU" : f == "standalone" ? "App" : f == "pack" ? "Effects" : f.toUpperCase();
 }
 
 String itemFileName (const String& plugin, const String& format, Os os)
 {
+    if (format == "pack") return plugin;   // the pack's folder
     if (format != "standalone") return plugin + "." + format;
     return os == Os::windows ? plugin + ".exe" : os == Os::mac ? plugin + ".app" : plugin;
 }
@@ -90,7 +108,7 @@ bool parseRelease (const String& json, Release& out, String& error)
     return true;
 }
 
-bool parseReleases (const String& json, std::vector<Release>& out, String& error)
+bool parseReleases (const String& json, std::vector<Release>& out, String& error, const String& tagPrefix)
 {
     var root;
     if (JSON::parse (json, root).failed()) { error = "GitHub sent an unreadable reply."; return false; }
@@ -101,6 +119,12 @@ bool parseReleases (const String& json, std::vector<Release>& out, String& error
         for (auto& item : *list)
             if (! static_cast<bool> (item["draft"]) && ! item["tag_name"].toString().isEmpty())
             {
+                if (tagPrefix.isNotEmpty())
+                {
+                    const auto tag = item["tag_name"].toString();
+                    if (! tag.startsWith (tagPrefix) || tag == tagPrefix) continue;
+                    item.getDynamicObject()->setProperty ("tag_name", tag.substring (tagPrefix.length()));
+                }
                 Release r;
                 String ignored;
                 if (parseRelease (JSON::toString (item), r, ignored)) out.push_back (r);
@@ -145,6 +169,17 @@ static const Asset* findNightlyAsset (const Release& release, const Product& pro
 const Asset* findAsset (const Release& release, const Product& product, Os os, const String& format)
 {
     const String osName = os == Os::windows ? "windows" : os == Os::mac ? "macos" : "linux";
+    if (product.pack)
+    {
+        // <id>-<version>-<os>: windows-x64, macos-universal, linux-x64. A nightly keeps the pack's own version in the name.
+        const auto suffix = String ("-") + (os == Os::windows ? "windows-x64" : os == Os::mac ? "macos-universal" : "linux-x64") + ".zip";
+        const auto exact = product.plugins[0] + "-" + release.version + suffix;
+        for (auto& asset : release.assets)
+            if (release.nightly ? asset.name.startsWith (product.plugins[0] + "-") && asset.name.endsWith (suffix)
+                                : asset.name == exact)
+                return &asset;
+        return nullptr;
+    }
     if (release.nightly) return findNightlyAsset (release, product, osName, os, format);
     const auto stem = product.name + "-" + release.version + "-" + osName;
 
@@ -163,7 +198,7 @@ const Asset* findAsset (const Release& release, const Product& product, Os os, c
 
 bool isTrustedUrl (const String& url, const Product& product)
 {
-    return url.startsWith ("https://github.com/asanielofficial/" + product.repo + "/releases/download/")
+    return url.startsWithIgnoreCase ("https://github.com/asanielofficial/" + product.repo + "/releases/download/")
         && ! url.contains ("..");
 }
 
@@ -177,8 +212,25 @@ static File windowsFolder (const char* variable, const File& fallback)
     return File (SystemStats::getEnvironmentVariable (variable, fallback.getFullPathName()));
 }
 
+static File packFolder (bool shared)
+{
+    const auto home = File::getSpecialLocation (File::userHomeDirectory);
+    switch (currentOs())   // spec section 6 of docs/EFFECT_PACKS.md
+    {
+        case Os::windows:
+            return shared ? windowsFolder ("CommonProgramFiles", File ("C:\\Program Files\\Common Files")).getChildFile ("Vial/Effects")
+                          : windowsFolder ("LOCALAPPDATA", home.getChildFile ("AppData/Local")).getChildFile ("Vial/Effects");
+        case Os::mac:
+            return shared ? File ("/Library/Audio/Plug-Ins/Vial/Effects") : home.getChildFile ("Library/Audio/Plug-Ins/Vial/Effects");
+        case Os::linux_:
+            break;
+    }
+    return shared ? File ("/usr/lib/vial/effects") : home.getChildFile (".vial/effects");
+}
+
 File userPluginFolder (const String& format)
 {
+    if (format == "pack") return packFolder (false);
     const auto home = File::getSpecialLocation (File::userHomeDirectory);
     const bool app = format == "standalone";
 
@@ -203,6 +255,7 @@ File userPluginFolder (const String& format)
 
 File systemPluginFolder (const String& format)
 {
+    if (format == "pack") return packFolder (true);
     const bool app = format == "standalone";
 
     switch (currentOs())
@@ -369,6 +422,15 @@ Result replaceItem (const File& source, const File& target)
     return Result::ok();
 }
 
+// A pack is a folder named after its id, directly inside a folder called "effects" (the shared and the user folder, or a
+// custom one that is named so). Nothing else is ever written or deleted for a pack.
+static bool isPackTarget (const File& target)
+{
+    const auto name = target.getFileName();
+    return name.isNotEmpty() && name.containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_")
+        && target.getParentDirectory().getFileName().equalsIgnoreCase ("effects");
+}
+
 static bool isPluginFileName (const String& fileName)
 {
     for (auto& product : catalog())
@@ -382,7 +444,7 @@ static bool isPluginFileName (const String& fileName)
 Result applyOp (const FileOp& op)
 {
     const auto name = op.target.getFileName();
-    if (! isPluginFileName (name) || (op.source != File() && ! op.source.getFileName().equalsIgnoreCase (name)))
+    if (! (isPluginFileName (name) || isPackTarget (op.target)) || (op.source != File() && ! op.source.getFileName().equalsIgnoreCase (name)))
         return Result::fail ("Refusing to touch an unexpected path: " + op.target.getFullPathName());
 
     if (op.source != File())
@@ -459,6 +521,83 @@ int runPlan (const File& file, String* firstError)
 }
 
 //==============================================================================
+const char* const packCatalogUrl = "https://raw.githubusercontent.com/asanielofficial/VialEffects/main/packs.json";
+
+bool parsePackCatalog (const String& json, std::vector<Product>& out, String& error)
+{
+    var root;
+    if (JSON::parse (json, root).failed() || root["packs"].getArray() == nullptr) { error = "The effect pack list is unreadable."; return false; }
+
+    out.clear();
+    for (auto& item : *root["packs"].getArray())
+    {
+        const auto id = item["id"].toString(), repo = item["repo"].toString();
+        // The id becomes a folder name and the repository part of a download address: be strict.
+        if (id.isEmpty() || ! id.containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_")
+              || repo.isEmpty() || ! repo.containsOnly ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."))
+            continue;
+        Product p { "pack-" + id, item["name"].toString().isNotEmpty() ? item["name"].toString() : id, repo, { id } };
+        p.pack = true;
+        p.tagPrefix = item["tag_prefix"].toString();
+        p.description = item["description"].toString();
+        out.push_back (p);
+    }
+    return true;
+}
+
+static String hostProductId (const String& host) { return host == "vialfx" ? "vialfx" : host == "vialsynth" ? "vialsynth" : String(); }
+static String hostName (const String& host) { return host == "vialfx" ? "VialFX" : "VialSynth"; }
+
+bool parsePackInfo (const String& json, Release& release, const Product& pack)
+{
+    var root;
+    if (JSON::parse (json, root).failed() || root["id"].toString() != pack.plugins[0]) return false;
+    release.hosts.clear();
+    if (auto* hosts = root["hosts"].getDynamicObject())
+        for (auto& h : hosts->getProperties())
+            release.hosts[h.name.toString()] = h.value.toString();
+    release.hostsKnown = ! release.hosts.empty();
+    return release.hostsKnown;
+}
+
+String packBlocker (const Release& release, const Manifest& installed)
+{
+    if (! release.hostsKnown) return {};
+    bool anyInstalled = false;
+    String problem;
+    for (auto& entry : release.hosts)
+    {
+        const auto id = hostProductId (entry.first);
+        if (id.isEmpty()) continue;
+        String have;
+        for (auto& format : { "vst3", "clap", "component", "lv2", "standalone" })
+            if (const auto* item = installed.find (id, hostName (entry.first), format))
+                if (item->path.exists()) { have = item->version; break; }
+        if (have.isEmpty()) continue;
+        anyInstalled = true;
+        // Nightlies come from main and count as the newest version.
+        if (have.startsWith ("nightly") || ! isNewerVersion (entry.second, have)) return {};
+        if (problem.isEmpty())
+            problem = "Needs " + hostName (entry.first) + " " + entry.second + " or newer (you have " + have + ").";
+    }
+    return anyInstalled ? problem : String();
+}
+
+Result checkPackFolder (const File& folder, const String& id, Os os)
+{
+    var root;
+    const auto manifest = folder.getChildFile ("effect.json");
+    if (! manifest.existsAsFile() || JSON::parse (manifest.loadFileAsString(), root).failed())
+        return Result::fail ("The download has no readable effect.json.");
+    if (root["id"].toString() != id) return Result::fail ("The download is not the pack " + id + ".");
+    if ((int) root["format"] != 1) return Result::fail ("The pack uses a format this launcher does not know.");
+    const auto key = os == Os::windows ? "windows" : os == Os::mac ? "macos" : "linux";
+    const auto library = root["library"][key].toString();
+    if (library.isEmpty() || library.containsAnyOf ("/\\:") || ! folder.getChildFile (library).existsAsFile())
+        return Result::fail ("The download has no library for this system.");
+    return Result::ok();
+}
+
 static std::unique_ptr<InputStream> open (const String& url, int& status)
 {
     return URL (url).createInputStream (URL::InputStreamOptions (URL::ParameterHandling::inAddress)
@@ -500,7 +639,32 @@ Result fetchEffects (Release& release, const Product& product)
     return Result::ok(); // none published: everything stays selectable
 }
 
-Result fetchReleases (const String& repo, std::vector<Release>& out)
+Result fetchPackCatalog (std::vector<Product>& out)
+{
+    int status = 0;
+    auto stream = open (packCatalogUrl, status);
+    if (stream == nullptr) return Result::fail ("Cannot reach GitHub.");
+    if (status != 200) return Result::fail ("The effect pack list is not available (" + String (status) + ").");
+    String error;
+    return parsePackCatalog (stream->readEntireStreamAsString().substring (0, 1 << 20), out, error) ? Result::ok() : Result::fail (error);
+}
+
+Result fetchPackInfo (Release& release, const Product& pack)
+{
+    for (auto& asset : release.assets)
+        if (asset.name == "pack.json")
+        {
+            if (! isTrustedUrl (asset.url, pack)) return Result::fail ("Unexpected address for pack.json");
+            int status = 0;
+            auto stream = open (asset.url, status);
+            if (stream == nullptr || status != 200) return Result::fail ("Cannot read pack.json");
+            return parsePackInfo (stream->readEntireStreamAsString().substring (0, 1 << 20), release, pack) ? Result::ok()
+                                                                                                           : Result::fail ("pack.json is unreadable");
+        }
+    return Result::ok();
+}
+
+Result fetchReleases (const String& repo, std::vector<Release>& out, const String& tagPrefix)
 {
     int status = 0;
     auto stream = open ("https://api.github.com/repos/asanielofficial/" + repo + "/releases?per_page=100", status);
@@ -510,7 +674,7 @@ Result fetchReleases (const String& repo, std::vector<Release>& out)
     if (status != 200) return Result::fail ("GitHub returned error " + String (status) + ".");
 
     String error;
-    return parseReleases (stream->readEntireStreamAsString(), out, error) ? Result::ok() : Result::fail (error);
+    return parseReleases (stream->readEntireStreamAsString(), out, error, tagPrefix) ? Result::ok() : Result::fail (error);
 }
 
 Result fetchLatestRelease (const String& repo, Release& out)

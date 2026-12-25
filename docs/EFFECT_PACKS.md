@@ -1,6 +1,7 @@
 # Effect packs: draft specification
 
-Status: **draft for review**. Nothing in VialSynth, VialFX or VialLauncher implements this yet.
+Status: **format 1 is implemented** in VialFX (loader, `docs/EFFECT_PACKS_HOST.md` there) and in VialLauncher 1.6 (install, uninstall, host
+version check). VialSynth has no loader yet. Packs and the shared effect source live in `asanielofficial/VialEffects`.
 
 ## 1. Goal
 
@@ -84,7 +85,9 @@ already offers for plugin formats).
 
 - Each pack is released from its own GitHub repository with a stable tag and an optional `nightly` pre-release, like the plugins.
 - A **catalog**, `packs.json`, in `asanielofficial/VialEffects` (one file, edited by pull request; extra catalogs are allowed, see section 9), lists the packs:
-  `{"packs":[{"id":"ultracomb","name":"Ultracomb","repo":"VialUltracomb","description":"...","hosts":["vialsynth","vialfx"]}]}`.
+  `{"packs":[{"id":"ultracomb","name":"Ultracomb","repo":"VialEffects","tag_prefix":"ultracomb-","description":"...","hosts":["vialsynth","vialfx"]}]}`.
+  A pack released from a shared repository (VialEffects) sets `tag_prefix`: its stable tags are `<prefix>v<version>` (`ultracomb-v1.0.0`)
+  and its nightly is `<prefix>nightly`. Without `tag_prefix` every release of `repo` belongs to the pack.
   VialLauncher reads this one file, so a new pack appears without a launcher update. Each pack release carries the zips per OS and
   a `pack.json` copy of its `effect.json` summary for the launcher's version and host checks.
 - Built-in effects keep being listed in each plugin release's `effects.json` (already implemented in VialLauncher 1.5).

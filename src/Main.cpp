@@ -80,6 +80,7 @@ public:
 
     std::function<void (String, double)> onProgress;
     std::function<void (Result)> onDone;
+    const std::vector<Batch>& batchList() const { return batches; }
     std::atomic<bool> applying { false }; // files are being changed: do not quit now
     String note;                          // set before onDone: plugins that were left out
 
@@ -174,6 +175,13 @@ private:
                     return Result::fail (name + " is not in the download.");
                 }
 
+                if (product.pack)
+                {
+                    const auto checked = source.isDirectory() ? checkPackFolder (source, target.plugin, currentOs())
+                                                              : Result::fail ("The download does not hold the pack folder.");
+                    if (checked.failed()) return Result::fail (product.name + ": " + checked.getErrorMessage());
+                }
+
                 steps.push_back ({ { source, target.path, {} }, target, -1, false, product.id, batch.release.version });
                 if (target.old != File() && target.old != target.path && target.old.exists())
                     steps.push_back ({ { {}, target.old, target.path }, target, (int) steps.size() - 1, false,
@@ -260,33 +268,59 @@ public:
     ~CheckJob() override { stopThread (60000); }
 
     std::function<void (int, std::vector<Release>, String)> onResult;
+    std::function<void (std::vector<Product>)> onPacks;   // the effect packs of the pack catalogue, before their releases
 
     void run() override
     {
-        for (int i = 0; i < (int) catalog().size() && ! threadShouldExit(); ++i)
+        // Effect packs: the catalogue says which there are; every one is then looked up like a product.
+        std::vector<Product> products (catalog().begin(), catalog().begin() + (long) builtInProductCount());
+        std::vector<Product> packs;
+        String catalogError;
+        if (localFolder != File())
         {
-            const auto& product = catalog()[(size_t) i];
+            String ignored;
+            parsePackCatalog (localFolder.getChildFile ("packs.json").loadFileAsString(), packs, ignored);
+        }
+        else
+        {
+            const auto result = fetchPackCatalog (packs);
+            if (result.failed()) packs.clear();   // no catalogue (yet): the built-in products still work
+        }
+        products.insert (products.end(), packs.begin(), packs.end());
+        MessageManager::callAsync ([f = onPacks, packs] { f (packs); });
+
+        for (int i = 0; i < (int) products.size() && ! threadShouldExit(); ++i)
+        {
+            const auto& product = products[(size_t) i];
             std::vector<Release> releases;
             String error;
             if (localFolder != File())   // --releases <folder>: offline testing
             {
-                parseReleases (localFolder.getChildFile (product.repo + ".json").loadFileAsString(), releases, error);
+                parseReleases (localFolder.getChildFile (product.repo + ".json").loadFileAsString(), releases, error, product.tagPrefix);
                 // <repo>.effects.json stands in for the release assets that list the plugins of the stable and nightly builds.
                 bool stable = false;
                 for (auto& r : releases)
                     if (r.nightly || ! std::exchange (stable, true))
-                        r.effectsKnown = parseEffectNames (localFolder.getChildFile (product.repo + (r.nightly ? ".nightly" : "") + ".effects.json")
-                                                               .loadFileAsString(), r.effects);
+                    {
+                        if (product.pack)   // <id>.pack.json stands in for the pack.json asset
+                            parsePackInfo (localFolder.getChildFile (product.plugins[0] + (r.nightly ? ".nightly" : "") + ".pack.json").loadFileAsString(), r, product);
+                        else
+                            r.effectsKnown = parseEffectNames (localFolder.getChildFile (product.repo + (r.nightly ? ".nightly" : "") + ".effects.json")
+                                                                   .loadFileAsString(), r.effects);
+                    }
             }
             else
             {
-                const auto result = fetchReleases (product.repo, releases);
+                const auto result = fetchReleases (product.repo, releases, product.tagPrefix);
                 if (result.failed()) error = result.getErrorMessage();
                 // The newest stable release and the nightly are the ones usually installed; older ones stay unknown.
                 bool stable = false;
                 for (auto& r : releases)
                     if (r.nightly || ! std::exchange (stable, true))
-                        fetchEffects (r, product);
+                    {
+                        if (product.pack) fetchPackInfo (r, product);
+                        else              fetchEffects (r, product);
+                    }
             }
             MessageManager::callAsync ([f = onResult, i, releases, error] { f (i, releases, error); });
         }
@@ -381,6 +415,10 @@ public:
 
         releaseList.resize (catalog().size());
         errors.resize (catalog().size());
+        checker.onPacks = [safe = SafePointer<MainView> (this)] (std::vector<Product> packs)
+        {
+            if (safe != nullptr) safe->packsArrived (packs);
+        };
         checker.onResult = [safe = SafePointer<MainView> (this)] (int i, std::vector<Release> r, String e)
         {
             if (safe == nullptr) return;
@@ -511,7 +549,9 @@ private:
         if (row < (int) catalog().size())
         {
             const auto* latest = stableLatest (row);
-            line = latest != nullptr ? "Latest: " + latest->version : errors[(size_t) row].isNotEmpty() ? "Unavailable" : "Checking...";
+            line = latest != nullptr ? "Latest: " + latest->version
+                 : nightlyOf (row) != nullptr && catalog()[(size_t) row].pack ? "Nightly build only"
+                 : errors[(size_t) row].isNotEmpty() ? "Unavailable" : "Checking...";
         }
         g.drawText (line, 6, h / 2 - 1, w - 8, h / 2, Justification::centredLeft);
     }
@@ -527,7 +567,7 @@ private:
         {
             auto* t = formatToggles.add (new ToggleButton (formatLabel (f)));
             t->setComponentID (f);
-            t->setToggleState (f == "vst3", dontSendNotification); // others are opt-in
+            t->setToggleState (f == "vst3" || f == "pack", dontSendNotification); // others are opt-in
             t->onClick = [this] { update(); };
             addAndMakeVisible (t);
         }
@@ -537,7 +577,8 @@ private:
             for (auto& name : catalog()[(size_t) index].plugins)
             {
                 const auto& owner = catalog()[(size_t) index];
-                auto* t = pluginToggles.add (new ToggleButton (everything() && name != owner.name ? owner.name + ": " + name : name));
+                auto* t = pluginToggles.add (new ToggleButton (owner.pack ? owner.name + " (effect pack)"
+                                                               : everything() && name != owner.name ? owner.name + ": " + name : name));
                 t->setComponentID (owner.id + "|" + name);
                 t->setToggleState (true, dontSendNotification);
                 t->onClick = [this] { update(); };
@@ -617,6 +658,22 @@ private:
     // The last row of the list stands for every product at once.
     bool everything() const { return selected == (int) catalog().size(); }
 
+    // The pack catalogue was read: the effect packs join the products (they come after the built-in ones, before "Everything").
+    void packsArrived (const std::vector<Product>& packs)
+    {
+        const bool wasEverything = everything();
+        const bool changed = packs.size() + builtInProductCount() != catalog().size();
+        setPackProducts (packs);
+        releaseList.resize (catalog().size());
+        errors.resize (catalog().size());
+        if (wasEverything) selected = (int) catalog().size();
+        else if (selected >= (int) catalog().size()) selected = 0;
+        list.updateContent();
+        list.selectRow (selected, false, true);
+        list.repaint();
+        if (job == nullptr && changed) selectedRowsChanged (selected);
+    }
+
     std::vector<int> shownProducts() const
     {
         std::vector<int> result;
@@ -631,7 +688,7 @@ private:
         for (auto i : shownProducts())
             all.addArray (catalog()[(size_t) i].formats (currentOs()));
         StringArray result;
-        for (auto& f : StringArray { "vst3", "clap", "component", "lv2", "standalone" })
+        for (auto& f : StringArray { "vst3", "clap", "component", "lv2", "standalone", "pack" })
             if (all.contains (f)) result.add (f);
         return result;
     }
@@ -663,7 +720,9 @@ private:
             if (auto* n = nightlyOf (p)) return n;
             if (fellBack != nullptr) *fellBack = true;
         }
-        return stableLatest (p);
+        // A pack that has only been released as a nightly so far uses that, as "latest".
+        if (auto* stable = stableLatest (p)) return stable;
+        return catalog()[(size_t) p].pack ? nightlyOf (p) : nullptr;
     }
 
     // False when the chosen release lists its plugins and this one is not among them.
@@ -693,8 +752,12 @@ private:
         {
             const auto& versions = releaseList[(size_t) selected];
             const auto* latest = stableLatest (selected);
-            versionBox.addItem (latest != nullptr ? "Latest stable (" + latest->version + ")" : String ("Latest stable"), latestId);
-            if (auto* nightly = nightlyOf (selected))
+            if (latest == nullptr && catalog()[(size_t) selected].pack && nightlyOf (selected) != nullptr)
+                versionBox.addItem ("Nightly build, " + nightlyOf (selected)->version.fromFirstOccurrenceOf ("-", false, false)
+                                        + " - unstable", latestId);   // not released as stable yet
+            else
+                versionBox.addItem (latest != nullptr ? "Latest stable (" + latest->version + ")" : String ("Latest stable"), latestId);
+            if (auto* nightly = nightlyOf (selected); nightly != nullptr && (latest != nullptr || ! catalog()[(size_t) selected].pack))
                 versionBox.addItem ("Nightly build, " + nightly->version.fromFirstOccurrenceOf ("-", false, false) + " - unstable", nightlyId);
             if (latest != nullptr)
                 for (size_t i = 0; i < versions.size(); ++i)
@@ -771,7 +834,13 @@ private:
                 [safe = SafePointer<MainView> (this), format] (const FileChooser& fc)
                 {
                     if (safe != nullptr) // cancelled: keep the folder, but reset the box
-                        safe->setFolder (format, fc.getResult() != File() ? fc.getResult() : safe->folderFor (format));
+                    {
+                        auto chosenFolder = fc.getResult() != File() ? fc.getResult() : safe->folderFor (format);
+                        // A pack is a folder in a folder called "effects"; hosts and the launcher both look for that name.
+                        if (format == "pack" && ! chosenFolder.getFileName().equalsIgnoreCase ("effects"))
+                            chosenFolder = chosenFolder.getChildFile ("Effects");
+                        safe->setFolder (format, chosenFolder);
+                    }
                 });
         }
     }
@@ -805,6 +874,7 @@ private:
                 bool fellBack = false;
                 if (auto* r = releaseFor (index, versionChoice, &fellBack)) batch.release = *r;
                 if (fellBack && fallbacks != nullptr) fallbacks->add (product.name);
+                if (product.pack && packBlocker (batch.release, manifest).isNotEmpty()) continue;   // the host is too old
             }
             for (auto* f : formatToggles)
                 for (auto* pl : pluginToggles)
@@ -831,6 +901,9 @@ private:
         title.setText (everything() ? String ("Everything") : catalog()[(size_t) selected].name, dontSendNotification);
         if (everything())
             info.setText ("Installs the ticked formats of every plugin below.", dontSendNotification);
+        else if (const auto* chosen = releaseFor (selected, versionChoice);
+                 chosen != nullptr && catalog()[(size_t) selected].pack && packBlocker (*chosen, manifest).isNotEmpty())
+            info.setText (packBlocker (*chosen, manifest), dontSendNotification);
         else if (const auto* chosen = releaseFor (selected, versionChoice))
             info.setText (chosen->nightly ? "Nightly build from " + chosen->version.fromFirstOccurrenceOf ("-", false, false)
                                                 + " (unsigned test build)"
@@ -844,11 +917,11 @@ private:
             const auto productId = id.upToFirstOccurrenceOf ("|", false, false);
             const auto name = id.fromFirstOccurrenceOf ("|", false, false);
             StringArray have;
-            for (auto& f : StringArray { "vst3", "clap", "component", "lv2", "standalone" })
+            for (auto& f : StringArray { "vst3", "clap", "component", "lv2", "standalone", "pack" })
                 if (const auto* item = manifest.find (productId, name, f))
                     if (item->path.exists())
                         have.add (formatLabel (f) + " " + item->version);
-            auto label = t->getButtonText().upToFirstOccurrenceOf ("   [", false, false);
+            auto label = t->getButtonText().upToFirstOccurrenceOf ("   [", false, false);   // (the text before the status)
             const bool missing = ! inChosenRelease (productId, name), wasMissing = unavailable (*t);
             t->getProperties().set ("unavailable", missing);
             if (missing || wasMissing) t->setToggleState (! missing, dontSendNotification); // ticked again once it is available
@@ -977,14 +1050,18 @@ private:
             safe->status.setText (text, dontSendNotification);
             safe->progress = value;
         };
-        job->onDone = [safe, removing] (Result result)
+        bool packsOnly = true;
+        for (auto& b : job->batchList()) packsOnly = packsOnly && b.product.pack;
+        job->onDone = [safe, removing, packsOnly] (Result result)
         {
             if (safe == nullptr) return;
             const auto note = safe->job != nullptr ? safe->job->note : String();
             safe->job.reset();
             safe->setBusy (false);
             safe->status.setText (result.failed() ? result.getErrorMessage()
-                                                  : removing ? String ("Removed.") : note + "Done. Rescan plugins in your DAW.", dontSendNotification);
+                                                  : removing ? String ("Removed.")
+                                                  : note + (packsOnly ? "Done. Restart your DAW: plugins look for effect packs when they start."
+                                                                      : "Done. Rescan plugins in your DAW."), dontSendNotification);
             safe->update();
         };
         progress = -1.0;
