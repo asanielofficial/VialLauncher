@@ -113,4 +113,12 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest --title "VialLauncher ${GITHUB_REF_NAME#v}" --notes-file ".github/release-notes/${GITHUB_REF_NAME#v}.md"
+        run: |
+          notes=".github/release-notes/${GITHUB_REF_NAME#v}.md"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # The release was started on github.com (which creates the tag): add the files to it.
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest --title "VialLauncher ${GITHUB_REF_NAME#v}" --notes-file "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest --title "VialLauncher ${GITHUB_REF_NAME#v}" --notes-file "$notes"
+          fi
