@@ -4,7 +4,7 @@
 
 struct Prefs
 {
-    bool checkUpdates = true, rememberProduct = true, confirmUninstall = true;
+    bool checkUpdates = true, rememberProduct = true, confirmUninstall = true, installDefaultPacks = true;
     classic::ThemeChoice appearance { "bevel", false, "green" }; // VialLauncher starts out green
 
     void load (juce::PropertiesFile& f)
@@ -12,6 +12,7 @@ struct Prefs
         checkUpdates     = f.getBoolValue ("checkUpdates", checkUpdates);
         rememberProduct  = f.getBoolValue ("rememberProduct", rememberProduct);
         confirmUninstall = f.getBoolValue ("confirmUninstall", confirmUninstall);
+        installDefaultPacks = f.getBoolValue ("installDefaultPacks", installDefaultPacks);
         appearance.load (f);
     }
 
@@ -20,6 +21,7 @@ struct Prefs
         f.setValue ("checkUpdates", checkUpdates);
         f.setValue ("rememberProduct", rememberProduct);
         f.setValue ("confirmUninstall", confirmUninstall);
+        f.setValue ("installDefaultPacks", installDefaultPacks);
         appearance.save (f);
         f.saveIfNeeded();
     }
@@ -83,6 +85,8 @@ public:
         general.heading ("At startup");
         general.check ("Check for a new version of VialLauncher", prefs.checkUpdates);
         general.check ("Reopen the last selected product", prefs.rememberProduct);
+        general.heading ("Installing");
+        general.check ("Also install the Ultracomb effect pack with VialFX and VialSynth", prefs.installDefaultPacks);
         general.heading ("Uninstalling");
         general.check ("Ask before removing plugins", prefs.confirmUninstall);
 

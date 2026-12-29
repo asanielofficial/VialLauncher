@@ -861,6 +861,33 @@ private:
         update();
     }
 
+    // VialFX and VialSynth no longer contain Ultracomb: it is an effect pack, installed with them unless switched off in
+    // the preferences. Not when the pack is already part of the request (it was ticked itself, or "Everything").
+    void addDefaultPacks (std::vector<Batch>& batches, StringArray* fallbacks) const
+    {
+        bool hostInstalled = false, hasPack = false;
+        for (auto& b : batches)
+        {
+            if (b.product.id == "vialfx" || b.product.id == "vialsynth") hostInstalled = true;
+            if (b.product.id == "pack-ultracomb") hasPack = true;
+        }
+        if (! hostInstalled || hasPack) return;
+        for (int index = 0; index < (int) catalog().size(); ++index)
+        {
+            const auto& product = catalog()[(size_t) index];
+            if (product.id != "pack-ultracomb") continue;
+            Batch batch { product, {}, {} };
+            bool fellBack = false;
+            if (auto* r = releaseFor (index, latestId, &fellBack)) batch.release = *r; else return;
+            if (packBlocker (batch.release, manifest).isNotEmpty()) return;
+            const auto* item = manifest.find (product.id, product.plugins[0], "pack");
+            batch.targets.push_back ({ product.plugins[0], "pack", folderFor ("pack").getChildFile (itemFileName (product.plugins[0], "pack", currentOs())),
+                                       item != nullptr ? item->path : File() });
+            batches.push_back (std::move (batch));
+            return;
+        }
+    }
+
     // What the ticked boxes ask for, by product. Releases are filled in only when installing.
     std::vector<Batch> checkedBatches (bool installing, StringArray* fallbacks = nullptr) const
     {
@@ -891,6 +918,7 @@ private:
                 }
             if (! batch.targets.empty()) result.push_back (std::move (batch));
         }
+        if (installing && prefs.installDefaultPacks) addDefaultPacks (result, fallbacks);
         return result;
     }
 

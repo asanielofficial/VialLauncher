@@ -34,7 +34,9 @@ right-click the file and choose *Open*, or allow it in System Settings > Privacy
 
 ## Using it
 
-1. Pick a product on the left, or **Everything** to work on all of them at once.
+1. Pick a product on the left, or **Ultracomb.** VialFX and VialSynth no longer contain Ultracomb; it is an effect pack. Installing either of them also installs the Ultracomb pack by default (switch it off in Preferences > General). Presets and projects made with the old built-in Ultracomb load into the pack.
+
+**Everything** to work on all of them at once.
 2. Tick the formats you want. Only VST3 is ticked to begin with. **Select all** ticks every format and plugin; **Select none** clears them.
 3. For VialFX-Bundle, tick the plugins you want.
 4. Choose a **Version** if you do not want the latest stable one (see below).
