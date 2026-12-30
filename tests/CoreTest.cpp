@@ -1,4 +1,5 @@
 #include "../src/Core.h"
+#include "../src/Library.h"
 
 using namespace juce;
 using namespace vial;
@@ -276,6 +277,69 @@ int main()
                 std::cout << "live pack: " << asset->name << ", hosts vialfx " << chosen.hosts["vialfx"] << std::endl;
             }
         }
+    }
+
+    // Presets and other content.
+    {
+        const auto lib = root.getChildFile ("library");
+        const Folders dirs { lib.getChildFile ("synth"), lib.getChildFile ("fx") };
+        const juce::Array<Host> both { Host::synth, Host::fx };
+        Placement p;
+        CHECK (classify ("Pack/Presets/Bass/One.vital", both, p) && p.hosts.size() == 1 && p.hosts[0] == Host::synth && p.subPath == "Bass/One.vital");
+        CHECK (classify ("x.vialfx", both, p) && p.hosts[0] == Host::fx && p.kind == Kind::preset);
+        CHECK (classify ("P/Wavetables/a.wav", both, p) && p.kind == Kind::wavetable && p.hosts.size() == 2);
+        CHECK (classify ("a.wav", both, p) && p.kind == Kind::sample);
+        CHECK (classify ("Spectral Shapes/Phaser/s.vialshape", both, p) && p.kind == Kind::warp && p.subPath == "Phaser/s.vialshape");
+        CHECK (! classify ("../x.vital", both, p) && ! classify ("run.exe", both, p) && ! classify ("__MACOSX/a.wav", both, p));
+        CHECK (safePackName ("User") == "Imported" && safePackName ("..") == "Imported" && ! safePackName ("a/b").containsChar ('/'));
+        CHECK (checkLink ("https://example.org/a.zip").wasOk() && checkLink ("http://example.org/a.zip").failed());
+        CHECK (checkLink (juce::String ("https://store.vital") + ".audio/a.zip").failed());
+        CHECK (checkLink (juce::String ("https://me@vital") + ".audio./a.zip").failed());
+        juce::String name;
+        CHECK (downloadAddress ("https://github.com/o/r", name) == "https://github.com/o/r/archive/HEAD.zip" && name == "r.zip");
+
+        const auto source = lib.getChildFile ("Cool Pack");
+        source.getChildFile ("Presets").createDirectory();
+        source.getChildFile ("Presets/A.vital").replaceWithText (R"({"author":"me","preset_style":"Bass"})");
+        source.getChildFile ("Presets/B.vialfx").replaceWithText ("{}");
+        source.getChildFile ("Wavetables").createDirectory();
+        source.getChildFile ("Wavetables/w.wav").replaceWithText ("wave");
+        source.getChildFile ("readme.txt").replaceWithText ("hi");
+
+        Library library (dirs, lib.getChildFile ("library.json"));
+        Library::Report report;
+        CHECK (library.install (source, {}, both, report).wasOk() && report.added == 4 && report.skipped == 1);
+        CHECK (dirs.synth.getChildFile ("Cool Pack/Presets/A.vital").existsAsFile());
+        CHECK (dirs.fx.getChildFile ("Cool Pack/Presets/B.vialfx").existsAsFile());
+        auto entries = library.scan();
+        CHECK (entries.size() == 4 && entries[0].author == "me" && entries[0].style == "Bass");
+        Library::Report again;
+        CHECK (library.install (source, {}, both, again).wasOk() && again.added == 0 && again.same == 4);
+
+        const auto bank = lib.getChildFile ("out.vitalbank");
+        CHECK (library.exportBank (entries, bank).wasOk());
+        const auto backup = lib.getChildFile ("backup.zip");
+        CHECK (library.backup (backup).wasOk());
+
+        CHECK (library.rename (entries[0], "Renamed").wasOk() && dirs.synth.getChildFile ("Cool Pack/Presets/Renamed.vital").existsAsFile());
+        entries = library.scan();
+        CHECK (library.moveToPack ({ entries[0] }, "Other").wasOk() && dirs.synth.getChildFile ("Other/Presets/Renamed.vital").existsAsFile());
+
+        dirs.fx.getChildFile ("Cool Pack/Presets/B.vialfx").replaceWithText ("changed");
+        Library reloaded (dirs, lib.getChildFile ("library.json"));
+        int kept = 0;
+        CHECK (reloaded.removePack ("Cool Pack", kept).wasOk() && kept == 1);
+        CHECK (! dirs.synth.getChildFile ("Other/Presets/Renamed.vital").existsAsFile());
+        CHECK (dirs.fx.getChildFile ("Cool Pack/Presets/B.vialfx").existsAsFile());
+
+        Library::Report restored;
+        CHECK (reloaded.install (backup, {}, both, restored).wasOk() && restored.added == 3 && restored.same == 1);
+        Library::Report fromBank;
+        CHECK (reloaded.install (bank, {}, both, fromBank).wasOk());
+        CHECK (! Library::duplicates (reloaded.scan()).empty() || fromBank.added == 0);
+
+        std::vector<CatalogPack> cat;
+        CHECK (parsePresetCatalog (R"({"packs":[{"id":"a","name":"A","version":"1","url":"https://example.org/a.zip"},{"id":"b","name":"B","url":"http://x.y/b.zip"}]})", cat) && cat.size() == 1);
     }
 
     root.deleteRecursively();

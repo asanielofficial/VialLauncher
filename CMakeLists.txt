@@ -29,12 +29,12 @@ function(vial_common target)
 endfunction()
 
 juce_add_gui_app(VialLauncher PRODUCT_NAME "VialLauncher" NEEDS_CURL TRUE)
-target_sources(VialLauncher PRIVATE src/Core.cpp src/Main.cpp src/Elevate.cpp)
+target_sources(VialLauncher PRIVATE src/Core.cpp src/Library.cpp src/Main.cpp src/Elevate.cpp)
 vial_common(VialLauncher)
 target_link_libraries(VialLauncher PRIVATE classic::classic_look)
 
 juce_add_console_app(core_test PRODUCT_NAME "core_test" NEEDS_CURL TRUE)
-target_sources(core_test PRIVATE src/Core.cpp tests/CoreTest.cpp)
+target_sources(core_test PRIVATE src/Core.cpp src/Library.cpp tests/CoreTest.cpp)
 vial_common(core_test)
 
 enable_testing()

@@ -1,5 +1,5 @@
-// Settings and the tabbed Preferences window, in the style of Samplite Explorer.
-// The window edits a copy; OK and Apply hand it back.
+// Settings and the Preferences tab, in the style of Samplite Explorer.
+// The tab edits a copy; Apply hands it back.
 #pragma once
 
 struct Prefs
@@ -72,7 +72,6 @@ private:
 struct Callbacks
 {
     std::function<void (const Prefs&)> apply;
-    std::function<void()> close;
 };
 
 class Content : public juce::Component
@@ -97,12 +96,8 @@ public:
         tabs.setOutline (0);
         addAndMakeVisible (tabs);
 
-        for (auto* b : { &ok, &cancel, &applyButton }) addAndMakeVisible (b);
-        ok.onClick = [this] { callbacks.apply (prefs); callbacks.close(); };
-        cancel.onClick = [this] { callbacks.close(); };
+        addAndMakeVisible (applyButton);
         applyButton.onClick = [this] { callbacks.apply (prefs); };
-        // Tall enough for the Themes tab, with its tab bar and the buttons below.
-        setSize (460, juce::jmax (430, themesPage.getPreferredHeight() + 72));
     }
 
     void paint (juce::Graphics& g) override { g.fillAll (classic::pal().face); }
@@ -118,10 +113,6 @@ public:
         auto r = getLocalBounds().reduced (8);
         auto buttons = r.removeFromBottom (32).withTrimmedTop (8);
         applyButton.setBounds (buttons.removeFromRight (80));
-        buttons.removeFromRight (6);
-        cancel.setBounds (buttons.removeFromRight (80));
-        buttons.removeFromRight (6);
-        ok.setBounds (buttons.removeFromRight (80));
         tabs.setBounds (r);
     }
 
@@ -131,38 +122,6 @@ private:
     Page general;
     classic::ThemeTab themesPage;
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
-    juce::TextButton ok { "OK" }, cancel { "Cancel" }, applyButton { "Apply" };
-};
-
-class Window : public juce::DocumentWindow
-{
-public:
-    Window (const Prefs& prefs, Callbacks callbacks, juce::Component& centreOn)
-        : juce::DocumentWindow ("Preferences", classic::pal().face, closeButton), close (callbacks.close)
-    {
-        setUsingNativeTitleBar (false);
-        setTitleBarHeight (22);
-        setTitleBarTextCentred (false);
-        setContentOwned (new Content (prefs, std::move (callbacks)), true);
-        centreAroundComponent (&centreOn, getWidth(), getHeight());
-        setVisible (true);
-        enterModalState (true);
-    }
-
-    void closeButtonPressed() override { close(); }
-    bool keyPressed (const juce::KeyPress& key) override
-    {
-        if (key != juce::KeyPress::escapeKey) return false;
-        close();
-        return true;
-    }
-    void lookAndFeelChanged() override
-    {
-        juce::DocumentWindow::lookAndFeelChanged();
-        setBackgroundColour (classic::pal().face);
-    }
-
-private:
-    std::function<void()> close;
+    juce::TextButton applyButton { "Apply" };
 };
 } // namespace preferences

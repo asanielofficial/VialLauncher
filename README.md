@@ -11,6 +11,12 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 > **Status:** version 1.6. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
+## Presets
+
+The Presets tab adds presets, banks, zips, folders or links (drag and drop works too), and lets you search, move, rename,
+delete, find duplicates, export a bank and back everything up. The Catalog tab installs curated packs. See
+[docs/PRESETS.md](docs/PRESETS.md).
+
 ## Download
 
 Get the file for your system from the [latest release](https://github.com/asanielofficial/VialLauncher/releases/latest).
