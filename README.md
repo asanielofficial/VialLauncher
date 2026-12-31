@@ -8,7 +8,7 @@ Install and update [VialSynth](https://github.com/asanielofficial/vialsynth),
 
 *Screenshot from the Linux build with sample version numbers.*
 
-> **Status:** version 1.6. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
+> **Status:** version 1.7. Built and unit-tested on Linux. Windows and macOS have had no hands-on testing yet.
 > Please [report problems](https://github.com/asanielofficial/viallauncher/issues).
 
 ## Presets
